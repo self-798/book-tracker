@@ -420,7 +420,7 @@ function drawPositions() {
   const tot = C.map(c => (p.daily[c] || 0) + (p.cta4h[c] || 0)), mx = Math.max(0.05, ...tot.map(Math.abs));
   $('#postab').innerHTML = `<tr><th>币种</th><th>日线各腿</th><th>CTA 4H（首根）</th><th>合计</th><th>方向</th><th style="text-align:left">空 ← → 多</th></tr>` +
     C.map((c, i) => `<tr><td>${c}</td><td>${pct(p.daily[c])}</td><td>${pct(p.cta4h[c])}</td><td><b>${pct(tot[i])}</b></td><td>${tot[i] > 0.0005 ? '多' : tot[i] < -0.0005 ? '空' : '平'}</td><td>${barCell(tot[i], mx)}</td></tr>`).join('');
-  $('#posnote').textContent = `日频以 UTC 00:00（北京时间 08:00）为新交易日起点，08:05 首次计算。CTA 4H 规则在北京时间 00:00、04:00、08:00、12:00、16:00、20:00 决策；此页目前只显示目标日第一根 4H 目标，尚未接入盘中跟踪。FADE00 规则在北京时间 08:30 判断：若开盘 30 分钟涨跌超过前 20 天 1σ 就反向进场，12:00 平仓；三个币合计规模 ${pct(p.fade00_size, 1)} 策略净值（每币 ${pct(p.fade00_size / 3, 1)}）。`;
+  $('#posnote').textContent = `日频以 UTC 00:00（北京时间 08:00）为新交易日起点，08:05 首次计算。CTA 4H 规则在北京时间 00:00、04:00、08:00、12:00、16:00、20:00 决策；此表只显示目标日第一根 4H 目标，盘中重建快照见上方模型估算。FADE00 规则在北京时间 08:30 判断：若开盘 30 分钟涨跌超过前 20 天 1σ 就反向进场，12:00 平仓；三个币合计规模 ${pct(p.fade00_size, 1)} 策略净值（每币 ${pct(p.fade00_size / 3, 1)}）。`;
   const legs = Object.entries(p.by_leg || {});
   $('#legtab').innerHTML = `<tr><th>腿</th>${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
     legs.map(([k, v]) => `<tr><td>${k}</td>${C.map(c => `<td>${v[c] == null ? '—' : pct(v[c])}</td>`).join('')}</tr>`).join('');
