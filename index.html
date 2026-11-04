@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>三币账本跟踪</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f5f2; --surface: #fcfcfb; --border: #e3e1dc;
+  --text: #0b0b0b; --text-2: #52514e; --muted: #8a8984;
+  --nav: #2a78d6; --paper: #eb6834; --grid: #ebe9e4; --dd: #e34948;
+  --long: #1baf7a; --short: #e34948; --accent: #2a78d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #121211; --surface: #1a1a19; --border: #2e2d2b;
+    --text: #f0efec; --text-2: #c3c2b7; --muted: #8f8e88;
+    --nav: #3987e5; --paper: #d95926; --grid: #2a2a28; --dd: #e66767;
+    --long: #199e70; --short: #e66767; --accent: #3987e5;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121211; --surface: #1a1a19; --border: #2e2d2b;
+  --text: #f0efec; --text-2: #c3c2b7; --muted: #8f8e88;
+  --nav: #3987e5; --paper: #d95926; --grid: #2a2a28; --dd: #e66767;
+  --long: #199e70; --short: #e66767; --accent: #3987e5;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 22px; margin: 0 0 2px; letter-spacing: .01em; }
+h2 { font-size: 16px; margin: 0 0 12px; }
+.sub { color: var(--text-2); font-size: 13px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-top: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 16px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.tile .k { color: var(--text-2); font-size: 12px; }
+.tile .v { font-size: 24px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.tile .n { color: var(--muted); font-size: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; max-width: 100%; }
+.seg button { background: transparent; color: var(--text-2); border: 0; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+@media (max-width: 480px) { .seg button { padding: 6px 8px; font-size: 12px; } }
+.seg button.on { background: var(--accent); color: #fff; }
+.legend { display: flex; gap: 16px; font-size: 13px; color: var(--text-2); flex-wrap: wrap; }
+.legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+.chart { position: relative; height: 320px; }
+.chart.small { height: 130px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 14px; }
+th, td { padding: 7px 8px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-2); font-weight: 500; font-size: 12px; }
+.scroll { overflow-x: auto; }
+.bar { position: relative; height: 10px; background: var(--grid); border-radius: 5px; min-width: 120px; }
+.bar span { position: absolute; top: 0; height: 10px; border-radius: 5px; }
+.bar .mid { position: absolute; left: 50%; top: -3px; width: 1px; height: 16px; background: var(--muted); }
+.pos { color: var(--text); } .neg { color: var(--text); }
+.tag { font-size: 12px; color: var(--text-2); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; margin-left: 6px; }
+.note { color: var(--text-2); font-size: 13px; margin-top: 10px; }
+.mcell { font-size: 13px; }
+#gate { max-width: 380px; margin: 14vh auto 0; }
+#gate input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; }
+#gate button { margin-top: 10px; width: 100%; padding: 10px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+#gate label { font-size: 13px; color: var(--text-2); display: flex; gap: 6px; align-items: center; margin-top: 10px; }
+#err { color: var(--dd); font-size: 13px; min-height: 20px; margin-top: 8px; }
+#app { display: none; }
+footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="gate" class="card">
+    <h1>三币账本跟踪</h1>
+    <p class="sub">输入访问密钥查看净值与仓位。</p>
+    <form id="f">
+      <input id="pw" type="password" autocomplete="current-password" placeholder="访问密钥" autofocus>
+      <label><input id="rem" type="checkbox" checked style="width:auto"> 在这台设备上记住</label>
+      <button type="submit">查看</button>
+      <div id="err"></div>
+    </form>
+  </div>
+
+  <div id="app">
+    <div class="row" style="align-items:flex-end">
+      <div>
+        <h1>三币账本 v6 · 跟踪</h1>
+        <div class="sub" id="meta"></div>
+      </div>
+      <button id="lock" class="tag" style="cursor:pointer;background:transparent">退出</button>
+    </div>
+
+    <div class="tiles" id="tiles"></div>
+
+    <div class="card">
+      <div class="row">
+        <h2 style="margin:0">净值</h2>
+        <div class="seg" id="range">
+          <button data-r="all" class="on">全部</button><button data-r="2024">2024 起</button><button data-r="1y">近 1 年</button><button data-r="90">近 90 天</button><button data-r="paper">纸面以来</button>
+        </div>
+      </div>
+      <div class="legend"><span><i style="background:var(--nav)"></i>回测（样本内）</span><span><i style="background:var(--paper)"></i>纸面跟踪（实时记录）</span></div>
+      <div class="chart"><canvas id="nav"></canvas></div>
+      <div class="sub" style="margin:10px 0 4px">回撤</div>
+      <div class="chart small"><canvas id="dd"></canvas></div>
+      <div class="note" id="navnote"></div>
+    </div>
+
+    <div class="card">
+      <h2>今日目标仓位 <span class="tag" id="tday"></span></h2>
+      <div class="scroll"><table id="postab"></table></div>
+      <div class="note" id="posnote"></div>
+    </div>
+
+    <div class="card">
+      <h2>分腿目标仓位</h2>
+      <div class="scroll"><table id="legtab"></table></div>
+    </div>
+
+    <div class="card">
+      <h2>历史目标仓位</h2>
+      <div class="scroll"><table id="histtab"></table></div>
+    </div>
+
+    <div class="card">
+      <h2>月度收益</h2>
+      <div class="scroll"><table id="mtab"></table></div>
+    </div>
+
+    <footer>
+      仓位为占账户净值的比例，负数为做空；BTC/ETH/BNB 永续合约。回测部分的规则是 2026 年 10 月看过全部历史后定的，属于样本内；纸面部分每天首次算出后就写入记录，不再改动。仅供朋友间交流，不构成投资建议。
+    </footer>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const KEY = 'v6_site_key';
+const $ = s => document.querySelector(s);
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const pct = (x, d = 2) => (x >= 0 ? '+' : '') + (x * 100).toFixed(d) + '%';
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+let ENC = null, DATA = null, charts = {};
+
+async function decrypt(pw) {
+  if (!ENC) ENC = await (await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store' })).json();
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(ENC.salt), iterations: ENC.iter }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(ENC.iv) }, key, b64(ENC.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+function store(get, v) { try { if (get) return localStorage.getItem(KEY); if (v === null) localStorage.removeItem(KEY); else localStorage.setItem(KEY, v); } catch (e) { return null; } }
+
+async function unlock(pw, remember) {
+  $('#err').textContent = '解密中…';
+  try { DATA = await decrypt(pw); } catch (e) { $('#err').textContent = '密钥不对，或者数据暂时取不到。'; store(false, null); return; }
+  if (remember) store(false, pw);
+  $('#gate').style.display = 'none'; $('#app').style.display = 'block';
+  render();
+}
+$('#f').addEventListener('submit', e => { e.preventDefault(); unlock($('#pw').value.trim(), $('#rem').checked); });
+$('#lock').addEventListener('click', () => { store(false, null); location.reload(); });
+const saved = store(true); if (saved) unlock(saved, true);
+
+function stats(r) {
+  if (!r.length) return { ret: 0, sr: NaN, mdd: 0 };
+  let e = 1, peak = 1, mdd = 0, s = 0, s2 = 0;
+  for (const x of r) { e *= 1 + x; peak = Math.max(peak, e); mdd = Math.min(mdd, e / peak - 1); s += x; s2 += x * x; }
+  const m = s / r.length, sd = Math.sqrt(Math.max(s2 / r.length - m * m, 0));
+  return { ret: e - 1, sr: sd > 0 ? m / sd * Math.sqrt(365) : NaN, mdd, cagr: Math.pow(e, 365 / r.length) - 1, vol: sd * Math.sqrt(365) };
+}
+const since = (d) => DATA.nav.filter(x => x[0] >= d).map(x => x[1]);
+
+function render() {
+  const N = DATA.nav, last = N[N.length - 1][0];
+  $('#meta').textContent = `数据截至 ${DATA.data_end}（UTC）· 最近更新 ${DATA.updated} · 纸面跟踪自 ${DATA.paper_start}，v6 冻结于 ${DATA.v6_freeze}`;
+  const ytd = since(last.slice(0, 4) + '-01-01');
+  const d30 = N.slice(-30).map(x => x[1]);
+  const bt = N.filter(x => x[2] === 'bt').map(x => x[1]), sbt = stats(bt);
+  const tiles = [
+    ['纸面以来', stats(since(DATA.paper_start)).ret, `${since(DATA.paper_start).length} 天`],
+    ['v6 冻结以来', stats(since(DATA.v6_freeze)).ret, `${since(DATA.v6_freeze).length} 天`],
+    ['近 30 天', stats(d30).ret, `回撤 ${pct(stats(d30).mdd)}`],
+    ['今年以来', stats(ytd).ret, `夏普 ${stats(ytd).sr.toFixed(2)}`],
+    ['回测年化', sbt.cagr, `夏普 ${sbt.sr.toFixed(2)} · 最大回撤 ${pct(sbt.mdd, 1)}`],
+  ];
+  $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
+  drawNav('all'); drawPositions(); drawHistory(); drawMonthly();
+  document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
+  });
+  if (DATA.paper_seeded_until) $('#navnote').textContent = `纸面跟踪 ${DATA.paper_start} 到 ${DATA.paper_seeded_until} 的日收益是网站建立时（2026-11-04）补记的，之后每天实时写入。`;
+}
+
+function drawNav(r) {
+  const N = DATA.nav, last = new Date(N[N.length - 1][0]);
+  const iso = d => d.toISOString().slice(0, 10);
+  const start = { all: N[0][0], '2024': '2024-01-01', '1y': iso(new Date(last - 364 * 864e5)), '90': iso(new Date(last - 89 * 864e5)), paper: DATA.paper_start }[r];
+  let rows = N.filter(x => x[0] >= start);
+  if (r === 'paper') { const i = N.findIndex(x => x[0] >= start); if (i > 0) rows = [[N[i - 1][0], 0, 'bt'], ...rows]; }
+  const labels = [], bt = [], pp = [], dd = []; let e = 1, peak = 1;
+  rows.forEach((x, i) => {
+    e *= 1 + (i === 0 && r !== 'paper' ? 0 : x[1]); peak = Math.max(peak, e);
+    labels.push(x[0]); dd.push((e / peak - 1) * 100);
+    const isP = x[2] === 'paper', nextP = rows[i + 1] && rows[i + 1][2] === 'paper';
+    bt.push(!isP ? e : null); pp.push(isP || nextP ? e : null);
+  });
+  const grid = css('--grid'), tx = css('--text-2');
+  const base = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+    plugins: { legend: { display: false } },
+    scales: { x: { ticks: { color: tx, maxTicksLimit: 8, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
+  charts.nav && charts.nav.destroy(); charts.dd && charts.dd.destroy();
+  charts.nav = new Chart($('#nav'), { type: 'line', data: { labels, datasets: [
+      { label: '回测', data: bt, borderColor: css('--nav'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: false },
+      { label: '纸面', data: pp, borderColor: css('--paper'), borderWidth: 2.5, pointRadius: r === 'paper' ? 3 : 0, pointHoverRadius: 5, spanGaps: false }] },
+    options: { ...base, plugins: { ...base.plugins, tooltip: { callbacks: {
+      label: c => c.raw == null ? null : `${c.dataset.label} 净值 ${c.raw.toFixed(4)}（${pct(c.raw - 1)}）` } } } } });
+  charts.dd = new Chart($('#dd'), { type: 'line', data: { labels, datasets: [{ label: '回撤', data: dd, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: true, borderWidth: 1.5, pointRadius: 0 }] },
+    options: { ...base, plugins: { ...base.plugins, tooltip: { callbacks: { label: c => `回撤 ${c.raw.toFixed(2)}%` } } },
+      scales: { ...base.scales, y: { ...base.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
+}
+
+function barCell(v, maxAbs) {
+  const w = Math.min(Math.abs(v) / maxAbs, 1) * 50;
+  const color = v >= 0 ? 'var(--long)' : 'var(--short)';
+  return `<div class="bar"><div class="mid"></div><span style="background:${color};${v >= 0 ? 'left:50%' : 'right:50%'};width:${w}%"></span></div>`;
+}
+function drawPositions() {
+  const p = DATA.positions, C = ['BTC', 'ETH', 'BNB'];
+  $('#tday').textContent = `目标日 ${DATA.target_day}（UTC 00:00 起）`;
+  const tot = C.map(c => (p.daily[c] || 0) + (p.cta4h[c] || 0)), mx = Math.max(0.05, ...tot.map(Math.abs));
+  $('#postab').innerHTML = `<tr><th>币种</th><th>日线各腿</th><th>CTA 4H（首根）</th><th>合计</th><th>方向</th><th style="text-align:left">空 ← → 多</th></tr>` +
+    C.map((c, i) => `<tr><td>${c}</td><td>${pct(p.daily[c])}</td><td>${pct(p.cta4h[c])}</td><td><b>${pct(tot[i])}</b></td><td>${tot[i] > 0.0005 ? '多' : tot[i] < -0.0005 ? '空' : '平'}</td><td>${barCell(tot[i], mx)}</td></tr>`).join('');
+  $('#posnote').textContent = `另有 FADE00 日内腿：每天 00:30 UTC 若开盘 30 分钟涨跌超过前 20 天 1σ 就反向进场，04:00 平仓，三个币合计规模 ${pct(p.fade00_size, 1)} 净值（每币 ${pct(p.fade00_size / 3, 1)}）。CTA 4H 仓位每 4 小时更新，这里只显示当天第一根。`;
+  const legs = Object.entries(p.by_leg || {});
+  $('#legtab').innerHTML = `<tr><th>腿</th>${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
+    legs.map(([k, v]) => `<tr><td>${k}</td>${C.map(c => `<td>${v[c] == null ? '—' : pct(v[c])}</td>`).join('')}</tr>`).join('');
+}
+function drawHistory() {
+  const H = [...DATA.position_history].reverse(), C = ['BTC', 'ETH', 'BNB'];
+  $('#histtab').innerHTML = `<tr><th>目标日</th>${C.map(c => `<th>${c} 合计</th>`).join('')}<th>FADE00 规模</th><th>生成时间</th></tr>` +
+    H.map(h => `<tr><td>${h.target_day}</td>${C.map(c => `<td>${pct((+h['daily_' + c]) + (+h['cta4h_' + c] || 0))}</td>`).join('')}<td>${pct(+h.fade00_size, 1)}</td><td>${h.run_at}</td></tr>`).join('');
+}
+function drawMonthly() {
+  const m = {};
+  for (const [d, r] of DATA.nav) { const y = d.slice(0, 4), mo = +d.slice(5, 7); m[y] = m[y] || {}; m[y][mo] = (m[y][mo] || 1) * (1 + r); }
+  const ys = Object.keys(m).sort().reverse();
+  $('#mtab').innerHTML = `<tr><th>年</th>${[...Array(12)].map((_, i) => `<th>${i + 1}月</th>`).join('')}<th>全年</th></tr>` +
+    ys.map(y => { let t = 1; const cells = [...Array(12)].map((_, i) => { const v = m[y][i + 1]; if (v == null) return '<td class="mcell">—</td>'; t *= v; return `<td class="mcell">${pct(v - 1, 1)}</td>`; });
+      return `<tr><td>${y}</td>${cells.join('')}<td class="mcell"><b>${pct(t - 1, 1)}</b></td></tr>`; }).join('');
+}
+</script>
+</body>
+</html>
