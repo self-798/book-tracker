@@ -120,7 +120,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         </div>
       </div>
       <div class="status" id="feed-status" role="status"></div>
-      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘账户单位净值</span><span id="round-legend" hidden><i style="background:var(--nav)"></i>实盘取整后模型</span></div>
+      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘账户权益</span><span id="round-legend" hidden><i style="background:var(--nav)"></i>模拟（Demo）账户权益</span></div>
       <div class="chart"><canvas id="track"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">回撤（相对所选区间内高点）</div>
       <div class="chart small"><canvas id="trackdd"></canvas></div>
@@ -457,8 +457,15 @@ function drawTrack(range) {
   const lastDaily = pts[pts.length - 1][0];
   for (const c of curve) { const t = Date.parse(c[0]); if (Number.isFinite(t) && t > lastDaily - 864e5) pts.push([t, c[1] / base, 'm']); }
   pts.sort((a, b) => a[0] - b[0]);
-  const live = (FEED?.live_curve?.points || []).map(x => [Date.parse(x[0]), +x[1]]).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]));
-  const rounded = (FEED?.rounded_curve?.points || []).map(x => [Date.parse(x[0]), +x[1]]).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]));
+  // Account curves start at 1 on their own first day; re-base them onto the paper line at that moment so the lines are comparable.
+  const rebase = arr => {
+    const a = (arr || []).map(x => [Date.parse(x[0]), +x[1]]).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]));
+    if (!a.length) return a;
+    const anchor = [...pts].reverse().find(p => p[0] <= a[0][0]) || pts[pts.length - 1];
+    return a.map(x => [x[0], x[1] * anchor[1]]);
+  };
+  const live = rebase(FEED?.live_curve?.points);
+  const rounded = rebase(FEED?.paper_curve?.points);
   const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, '1m': now - 30 * 864e5, all: baseRow[0] }[range];
   const inWin = a => { const k = a.findIndex(x => x[0] >= from); return k < 0 ? a.slice(-1) : a.slice(Math.max(0, k - 1)); };
   const P = inWin(pts), L = inWin(live), R = inWin(rounded);
@@ -474,14 +481,14 @@ function drawTrack(range) {
   const labels = times.map(utcLabel);
   charts.track = new Chart($('#track'), { type: 'line', data: { labels, datasets: [
       { label: '纸面模型', data: pv, borderColor: css('--paper'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true },
-      { label: '实盘单位净值', data: lv, borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true },
-      { label: '实盘取整模型', data: rv, borderColor: css('--nav'), borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4, spanGaps: true }] },
+      { label: '实盘账户权益', data: lv, borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true },
+      { label: '模拟账户权益', data: rv, borderColor: css('--nav'), borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4, spanGaps: true }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => c.raw == null ? null : `${c.dataset.label} ${c.raw.toFixed(5)}（${pct(c.raw - 1, 3)}）` } } } } });
   charts.trackdd = new Chart($('#trackdd'), { type: 'line', data: { labels, datasets: [{ label: '回撤', data: dd, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: true, borderWidth: 1.5, pointRadius: 0, spanGaps: true }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => c.raw == null ? null : `回撤 ${c.raw.toFixed(3)}%` } } },
       scales: { ...base0.scales, y: { ...base0.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
   const nMin = P.filter(x => x[2] === 'm').length;
-  $('#tracknote').textContent = `以纸面开始前一日（${DATA.paper_start} 之前）为 1。完整 UTC 日用按日纸面记录，之后接盘中模型分钟点（本区间 ${nMin} 个，分钟曲线自 2026-11-04 起记录；7 天以前按 5 分钟抽样）。时间为 UTC，横轴按点排列、非等距。盘中点是模型估算，不是账户成交；实盘线在账户接入后出现，按出入金调整。`;
+  $('#tracknote').textContent = `以纸面开始前一日（${DATA.paper_start} 之前）为 1。完整 UTC 日用按日纸面记录，之后接盘中模型分钟点（本区间 ${nMin} 个，分钟曲线自 2026-11-04 起记录；7 天以前按 5 分钟抽样）。时间为 UTC，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；目前按账户权益相对首次观测计算，尚未剔除出入金，划转资金会显示为涨跌。`;
 }
 function drawFills() {
   const table = $('#runtime-fills'); table.replaceChildren();
