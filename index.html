@@ -68,6 +68,8 @@ th { color: var(--text-2); font-weight: 500; font-size: 12px; }
 #gate label { font-size: 13px; color: var(--text-2); display: flex; gap: 6px; align-items: center; margin-top: 10px; }
 #err { color: var(--dd); font-size: 13px; min-height: 20px; margin-top: 8px; }
 #app { display: none; }
+.status { color: var(--text-2); font-size: 13px; }
+.status.warn { color: var(--dd); }
 footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
 </style>
 </head>
@@ -89,6 +91,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div>
         <h1>三币账本 v6 · 跟踪</h1>
         <div class="sub" id="meta"></div>
+        <div class="status" id="refresh-status" role="status"></div>
       </div>
       <button id="lock" class="tag" style="cursor:pointer;background:transparent">退出</button>
     </div>
@@ -97,22 +100,52 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
 
     <div class="card">
       <div class="row">
-        <h2 style="margin:0">净值</h2>
+        <h2 style="margin:0">模型净值</h2>
         <div class="seg" id="range">
           <button data-r="all" class="on">全部</button><button data-r="2024">2024 起</button><button data-r="1y">近 1 年</button><button data-r="90">近 90 天</button><button data-r="paper">纸面以来</button>
         </div>
       </div>
-      <div class="legend"><span><i style="background:var(--nav)"></i>回测（样本内）</span><span><i style="background:var(--paper)"></i>纸面跟踪（实时记录）</span></div>
+      <div class="legend"><span><i style="background:var(--nav)"></i>回测（样本内）</span><span><i style="background:var(--paper)"></i>按日纸面记录</span><span id="estimate-legend" hidden><i style="background:var(--paper)"></i>盘中估算（虚线）</span></div>
       <div class="chart"><canvas id="nav"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">回撤</div>
       <div class="chart small"><canvas id="dd"></canvas></div>
       <div class="note" id="navnote"></div>
     </div>
 
+    <div class="card" id="intraday-card">
+      <div class="row"><h2 style="margin:0">盘中模型估算</h2><span class="tag">重建估算，非账户成交</span></div>
+      <div class="status" id="intraday-status" role="status"></div>
+      <div class="sub" id="intraday-meta"></div>
+      <div class="tiles" id="intraday-tiles"></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">当前模型仓位与逐币贡献</h3>
+      <div class="scroll"><table id="intraday-assets"></table></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">逐腿净值贡献</h3>
+      <div class="scroll"><table id="intraday-sleeves"></table></div>
+      <div class="note" id="intraday-note"></div>
+      <details id="intraday-assumptions" class="note" hidden>
+        <summary>估值与历史净值衔接口径</summary>
+        <ul id="intraday-assumptions-list"></ul>
+      </details>
+    </div>
+
     <div class="card">
-      <h2>今日目标仓位 <span class="tag" id="tday"></span></h2>
+      <h2>策略目标仓位 <span class="tag" id="tday"></span></h2>
       <div class="scroll"><table id="postab"></table></div>
       <div class="note" id="posnote"></div>
+    </div>
+
+    <div class="card" id="runtime-card">
+      <div class="row">
+        <h2 style="margin:0">账户净值与实际持仓</h2>
+        <div class="seg" id="runtime-mode" aria-label="账户模式">
+          <button data-mode="paper" class="on">实时模拟</button><button data-mode="live">实盘</button>
+        </div>
+      </div>
+      <div class="status" id="runtime-status" role="status"></div>
+      <div class="sub" id="runtime-meta"></div>
+      <div class="tiles" id="runtime-tiles"></div>
+      <div class="scroll"><table id="runtime-positions"></table></div>
+      <div class="note" id="runtime-note"></div>
     </div>
 
     <div class="card">
@@ -131,7 +164,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     </div>
 
     <footer>
-      仓位为占账户净值的比例，负数为做空；BTC/ETH/BNB 永续合约。回测部分的规则是 2026 年 10 月看过全部历史后定的，属于样本内；纸面部分每天首次算出后就写入记录，不再改动。仅供朋友间交流，不构成投资建议。
+      策略目标仓位为占策略净值的比例，负数为做空；BTC/ETH/BNB 永续合约。模型曲线来自回测与按日纸面记录，账户区展示接入后的模拟或实盘账户事实。回测规则是 2026 年 10 月看过全部历史后定的，属于样本内；纸面日收益首次记录后不再改动。仅供朋友间交流，不构成投资建议。
     </footer>
   </div>
 </div>
@@ -143,10 +176,14 @@ const $ = s => document.querySelector(s);
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const pct = (x, d = 2) => (x >= 0 ? '+' : '') + (x * 100).toFixed(d) + '%';
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-let ENC = null, DATA = null, charts = {};
+let ENC = null, DATA = null, charts = {}, sessionPassword = null, refreshTimer = null, refreshing = false, runtimeMode = 'paper';
 
-async function decrypt(pw) {
-  if (!ENC) ENC = await (await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store' })).json();
+async function decrypt(pw, fresh = false) {
+  if (!ENC || fresh) {
+    const response = await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw new Error('snapshot unavailable');
+    ENC = await response.json();
+  }
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
   const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(ENC.salt), iterations: ENC.iter }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
   const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(ENC.iv) }, key, b64(ENC.ct));
@@ -158,12 +195,31 @@ async function unlock(pw, remember) {
   $('#err').textContent = '解密中…';
   try { DATA = await decrypt(pw); } catch (e) { $('#err').textContent = '密钥不对，或者数据暂时取不到。'; store(false, null); return; }
   if (remember) store(false, pw);
+  sessionPassword = pw;
   $('#gate').style.display = 'none'; $('#app').style.display = 'block';
   render();
+  $('#refresh-status').textContent = '页面每 60 秒检查更新；账户与策略数据各按自己的时间显示。';
+  clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000);
 }
 $('#f').addEventListener('submit', e => { e.preventDefault(); unlock($('#pw').value.trim(), $('#rem').checked); });
-$('#lock').addEventListener('click', () => { store(false, null); location.reload(); });
+$('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); location.reload(); });
 const saved = store(true); if (saved) unlock(saved, true);
+
+async function refreshData() {
+  if (!sessionPassword || refreshing) return;
+  refreshing = true;
+  try {
+    const next = await decrypt(sessionPassword, true);
+    if (JSON.stringify(next) !== JSON.stringify(DATA)) { DATA = next; render(); }
+    else { drawRuntime(); drawIntraday(); }
+    $('#refresh-status').classList.remove('warn');
+    $('#refresh-status').textContent = `已检查更新 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · 每 60 秒检查`;
+  } catch (e) {
+    $('#refresh-status').classList.add('warn');
+    $('#refresh-status').textContent = '更新暂时失败，正在显示上次成功取得的数据；稍后自动重试。';
+    drawRuntime();
+  } finally { refreshing = false; }
+}
 
 function stats(r) {
   if (!r.length) return { ret: 0, sr: NaN, mdd: 0 };
@@ -188,12 +244,132 @@ function render() {
     ['回测年化', sbt.cagr, `夏普 ${sbt.sr.toFixed(2)} · 最大回撤 ${pct(sbt.mdd, 1)}`],
   ];
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
-  drawNav('all'); drawPositions(); drawHistory(); drawMonthly();
+  drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
   });
-  if (DATA.paper_seeded_until) $('#navnote').textContent = `纸面跟踪 ${DATA.paper_start} 到 ${DATA.paper_seeded_until} 的日收益是网站建立时（2026-11-04）补记的，之后每天实时写入。`;
+  $('#navnote').textContent = DATA.paper_seeded_until ? `纸面跟踪 ${DATA.paper_start} 到 ${DATA.paper_seeded_until} 的日收益是网站建立时（2026-11-04）补记的，之后按日首次记录。此曲线为模型收益，未代表模拟撮合或实盘账户收益。` : '此曲线为模型收益，未代表模拟撮合或实盘账户收益。';
 }
+
+function runtimeNumber(value, digits = 4) {
+  if (value == null || value === '' || !['string', 'number'].includes(typeof value)) return '—';
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString('zh-CN', { maximumFractionDigits: digits }) : '—';
+}
+function finiteNumber(value) {
+  if (value == null || value === '' || !['string', 'number'].includes(typeof value)) return null;
+  const result = Number(value); return Number.isFinite(result) ? result : null;
+}
+function contribution(value) { const result = finiteNumber(value); return result == null ? '—' : pct(result, 3); }
+function runtimeText(value) { return typeof value === 'string' ? value : '—'; }
+function runtimeTile(label, value, note) {
+  const tile = document.createElement('div'); tile.className = 'tile';
+  for (const [cls, text] of [['k', label], ['v', value], ['n', note]]) {
+    const element = document.createElement('div'); element.className = cls; element.textContent = text; tile.append(element);
+  }
+  return tile;
+}
+function runtimeRow(values, header = false) {
+  const row = document.createElement('tr');
+  values.forEach(value => { const cell = document.createElement(header ? 'th' : 'td'); cell.textContent = value; row.append(cell); });
+  return row;
+}
+function completeIntradayEstimate() {
+  const model = DATA?.model_intraday, value = model?.valuation;
+  const lastDate = DATA?.nav?.[DATA.nav.length - 1]?.[0];
+  if (!model || model.status !== 'ok' || model.coverage?.complete_book !== true || !value || value.base_nav_date !== lastDate) return null;
+  const baseDate = Date.parse(`${value.base_nav_date}T00:00:00Z`), tradeDate = Date.parse(`${model.trade_day_utc}T00:00:00Z`);
+  const base = finiteNumber(value.base_model_nav), estimate = finiteNumber(value.estimated_model_nav), net = finiteNumber(value.net_return);
+  if (!Number.isFinite(baseDate) || tradeDate !== baseDate + 86400000 || base == null || estimate == null || net == null || base <= 0 || estimate <= 0) return null;
+  if (Math.abs(estimate - base * (1 + net)) > Math.max(1e-7, Math.abs(estimate) * 1e-7)) return null;
+  return { model, value, base, estimate, factor: estimate / base };
+}
+function drawIntraday() {
+  const model = DATA?.model_intraday, status = $('#intraday-status'), meta = $('#intraday-meta');
+  const tiles = $('#intraday-tiles'), assets = $('#intraday-assets'), sleeves = $('#intraday-sleeves'), note = $('#intraday-note');
+  const assumptions = $('#intraday-assumptions'), assumptionsList = $('#intraday-assumptions-list');
+  status.classList.remove('warn'); meta.textContent = ''; tiles.replaceChildren(); assets.replaceChildren(); sleeves.replaceChildren();
+  assumptions.hidden = true; assumptionsList.replaceChildren();
+  if (!model || !model.valuation) {
+    status.textContent = '盘中模型估算尚未接入';
+    note.textContent = '正在准备分钟行情与分腿估值。上方为截至完整 UTC 日的模型净值；下方账户区仍独立显示模拟或实盘账户状态。';
+    return;
+  }
+  const value = model.valuation, coverage = model.coverage || {}, complete = completeIntradayEstimate();
+  const labels = { ok: '估算已更新', degraded: '部分数据降级', stale: '估算已过期' };
+  const time = Date.parse(model.asof_utc);
+  const age = (Date.now() - time) / 1000;
+  const stale = !Number.isFinite(age) || age < -30 || age > 300 || model.status === 'stale';
+  status.textContent = `${labels[stale ? 'stale' : model.status] || '估算状态未知'} · ${coverage.complete_book === true ? '覆盖完整 v6' : '仅覆盖部分策略'}${coverage.complete_book === true && !complete ? ' · 暂无法连接完整日净值' : ''}${stale ? ' · 显示最后一次快照，非此刻持仓' : ''}`;
+  status.classList.toggle('warn', !complete || stale);
+  const beijing = Number.isFinite(time) ? new Date(time + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 16) + ' 北京时间' : '—';
+  meta.textContent = `UTC 交易日 ${runtimeText(model.trade_day_utc)} · 估值时刻 ${runtimeText(model.asof_utc)} · ${beijing}`;
+  tiles.append(
+    runtimeTile(coverage.complete_book === true ? '当日模型净值贡献' : '已覆盖部分净值贡献', contribution(value.net_return), '占交易日开始时组合净值'),
+    runtimeTile('截至昨日模型净值', runtimeNumber(value.base_model_nav, 6), `完整日 ${runtimeText(value.base_nav_date)}`),
+    runtimeTile('含盘中估算的组合净值', complete ? runtimeNumber(value.estimated_model_nav, 6) : '—', complete ? '昨日模型净值 ×（1 + 今日净贡献）' : '待完整覆盖并与历史净值核对'),
+    runtimeTile('当日毛贡献', contribution(value.gross_return), `成本 ${contribution(value.cost_return)} · 资金费 ${contribution(value.funding_return)}`)
+  );
+  assets.append(runtimeRow(['币种', '当前模型仓位', '估值价', '毛贡献', '成本贡献', '资金费贡献', '净贡献'], true));
+  for (const row of Array.isArray(model.by_asset) ? model.by_asset : []) assets.append(runtimeRow([
+    runtimeText(row.symbol), contribution(row.position_weight), runtimeNumber(row.mark_price, 4), contribution(row.gross_return), contribution(row.cost_return), contribution(row.funding_return), contribution(row.net_return)
+  ]));
+  sleeves.append(runtimeRow(['策略腿', '毛贡献', '成本贡献', '资金费贡献', '净贡献'], true));
+  for (const row of Array.isArray(model.by_sleeve) ? model.by_sleeve : []) sleeves.append(runtimeRow([
+    runtimeText(row.sleeve), contribution(row.gross_return), contribution(row.cost_return), contribution(row.funding_return), contribution(row.net_return)
+  ]));
+  if (assets.children.length === 1) { const row = runtimeRow(['暂无可用逐币估算']); row.firstChild.colSpan = 7; assets.append(row); }
+  if (sleeves.children.length === 1) { const row = runtimeRow(['暂无可用分腿估算']); row.firstChild.colSpan = 5; sleeves.append(row); }
+  const included = Array.isArray(coverage.included_sleeves) ? coverage.included_sleeves.filter(x => typeof x === 'string').join('、') : '';
+  const excluded = Array.isArray(coverage.excluded_sleeves) ? coverage.excluded_sleeves.filter(x => typeof x === 'string').join('、') : '';
+  note.textContent = `所有盈亏贡献以该 UTC 交易日开始时的组合净值为分母，净贡献 = 毛贡献 + 成本贡献 + 资金费贡献。仓位为估值时刻的模型仓位，不能直接乘以全天涨跌替代逐段盈亏。${included ? ` 已覆盖：${included}。` : ''}${excluded ? ` 未覆盖：${excluded}。` : ''} 盘中估算不写入完整日收益记录，也不是 NautilusTrader 账户净值。`;
+  for (const text of Array.isArray(model.assumptions) ? model.assumptions.filter(x => typeof x === 'string') : []) {
+    const item = document.createElement('li'); item.textContent = text; assumptionsList.append(item);
+  }
+  assumptions.hidden = assumptionsList.children.length === 0;
+}
+function drawRuntime() {
+  const snapshot = DATA?.runtime?.[runtimeMode], status = $('#runtime-status'), meta = $('#runtime-meta');
+  const tiles = $('#runtime-tiles'), table = $('#runtime-positions'), note = $('#runtime-note');
+  status.classList.remove('warn'); tiles.replaceChildren(); table.replaceChildren(); meta.textContent = '';
+  const modeLabel = runtimeMode === 'live' ? '实盘' : '实时模拟';
+  const rejected = DATA?.runtime?.status?.[runtimeMode]?.state === 'invalid';
+  if (!snapshot || snapshot.mode !== runtimeMode || !snapshot.account) {
+    status.textContent = rejected ? `${modeLabel}账户快照校验失败` : `${modeLabel}账户尚未接入`;
+    status.classList.toggle('warn', rejected);
+    note.textContent = rejected ? '暂无可用账户数据。上方仍为 v6 策略目标与按日模型记录；待收到有效账户快照后恢复显示。' : '后续由 NautilusTrader 提供账户净值、成交和实际持仓；上方仍为 v6 策略目标与按日模型记录。';
+    return;
+  }
+  const h = snapshot.health || {}, account = snapshot.account;
+  const observed = Date.parse(snapshot.observed_at_utc), age = (Date.now() - observed) / 1000;
+  const fresh = Number.isFinite(age) && age >= -30 && age <= 120;
+  const healthy = h.status === 'ok' && h.reconciled === true && fresh;
+  const labels = { ok: '正常', stale: '数据过期', degraded: '部分数据不可用', disconnected: '连接中断' };
+  status.textContent = `${modeLabel} · ${rejected ? '账户快照校验失败，显示上次可用状态 · ' : ''}${labels[h.status] || '状态未知'}${!fresh ? ' · 快照时间过期或不可用' : ''}${h.reconciled !== true ? ' · 尚未完成对账' : ''}`;
+  status.classList.toggle('warn', !healthy || rejected);
+  meta.textContent = `账户 ${runtimeText(snapshot.account_alias)} · 账户观测 ${runtimeText(snapshot.observed_at_utc)} · 最近对账 ${runtimeText(h.last_reconcile_at_utc)}`;
+  tiles.append(
+    runtimeTile('账户净值', runtimeNumber(account.unit_nav, 6), '独立计算并剔除出入金影响'),
+    runtimeTile('账户权益', runtimeNumber(account.equity, 2), runtimeText(account.currency)),
+    runtimeTile('未实现盈亏', runtimeNumber(account.unrealized_pnl, 2), runtimeText(account.currency)),
+    runtimeTile('已实现盈亏', runtimeNumber(account.realized_pnl, 2), runtimeText(account.currency))
+  );
+  table.append(runtimeRow(['实际合约', '持仓数量', '估值价格', '名义金额', '未实现盈亏'], true));
+  if (Array.isArray(snapshot.positions) && snapshot.positions.length) {
+    snapshot.positions.forEach(p => table.append(runtimeRow([
+      runtimeText(p.instrument), runtimeNumber(p.quantity, 8), runtimeNumber(p.mark_price, 4),
+      runtimeNumber(p.notional, 2), runtimeNumber(p.unrealized_pnl, 2)
+    ])));
+  } else {
+    const row = runtimeRow([healthy && Array.isArray(snapshot.positions) ? '已对账，无持仓' : '暂无可确认的实际持仓']); row.firstChild.colSpan = 5; table.append(row);
+  }
+  note.textContent = '实际持仓来自账户快照，与上方策略目标分别记录。缺失数值显示 —；净值未接入时不以 1 代替。';
+}
+document.querySelectorAll('#runtime-mode button').forEach(button => button.addEventListener('click', () => {
+  runtimeMode = button.dataset.mode;
+  document.querySelectorAll('#runtime-mode button').forEach(b => b.classList.toggle('on', b === button));
+  drawRuntime();
+}));
 
 function drawNav(r) {
   const N = DATA.nav, last = new Date(N[N.length - 1][0]);
@@ -208,6 +384,13 @@ function drawNav(r) {
     const isP = x[2] === 'paper', nextP = rows[i + 1] && rows[i + 1][2] === 'paper';
     bt.push(!isP ? e : null); pp.push(isP || nextP ? e : null);
   });
+  const estimate = completeIntradayEstimate(), estimated = Array(labels.length).fill(null);
+  if (estimate && labels.length) {
+    estimated[labels.length - 1] = e;
+    labels.push(`${estimate.model.trade_day_utc} 盘中`); bt.push(null); pp.push(null); dd.push(null);
+    estimated.push(e * estimate.factor);
+  }
+  $('#estimate-legend').hidden = !estimate;
   const grid = css('--grid'), tx = css('--text-2');
   const base = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
     plugins: { legend: { display: false } },
@@ -215,7 +398,8 @@ function drawNav(r) {
   charts.nav && charts.nav.destroy(); charts.dd && charts.dd.destroy();
   charts.nav = new Chart($('#nav'), { type: 'line', data: { labels, datasets: [
       { label: '回测', data: bt, borderColor: css('--nav'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: false },
-      { label: '纸面', data: pp, borderColor: css('--paper'), borderWidth: 2.5, pointRadius: r === 'paper' ? 3 : 0, pointHoverRadius: 5, spanGaps: false }] },
+      { label: '纸面', data: pp, borderColor: css('--paper'), borderWidth: 2.5, pointRadius: r === 'paper' ? 3 : 0, pointHoverRadius: 5, spanGaps: false },
+      { label: '盘中模型估算', data: estimated, borderColor: css('--paper'), borderDash: [5, 5], borderWidth: 2, pointRadius: 3, pointHoverRadius: 5, spanGaps: false }] },
     options: { ...base, plugins: { ...base.plugins, tooltip: { callbacks: {
       label: c => c.raw == null ? null : `${c.dataset.label} 净值 ${c.raw.toFixed(4)}（${pct(c.raw - 1)}）` } } } } });
   charts.dd = new Chart($('#dd'), { type: 'line', data: { labels, datasets: [{ label: '回撤', data: dd, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: true, borderWidth: 1.5, pointRadius: 0 }] },
@@ -230,11 +414,13 @@ function barCell(v, maxAbs) {
 }
 function drawPositions() {
   const p = DATA.positions, C = ['BTC', 'ETH', 'BNB'];
-  $('#tday').textContent = `目标日 ${DATA.target_day}（UTC 00:00 起）`;
+  const utcDay = Date.parse(`${DATA.target_day}T00:00:00Z`);
+  const beijingDay = Number.isFinite(utcDay) ? new Date(utcDay + 8 * 3600000).toISOString().slice(0, 10) : DATA.target_day;
+  $('#tday').textContent = `目标日 ${DATA.target_day}（UTC）· 北京 ${beijingDay} 08:00 起`;
   const tot = C.map(c => (p.daily[c] || 0) + (p.cta4h[c] || 0)), mx = Math.max(0.05, ...tot.map(Math.abs));
   $('#postab').innerHTML = `<tr><th>币种</th><th>日线各腿</th><th>CTA 4H（首根）</th><th>合计</th><th>方向</th><th style="text-align:left">空 ← → 多</th></tr>` +
     C.map((c, i) => `<tr><td>${c}</td><td>${pct(p.daily[c])}</td><td>${pct(p.cta4h[c])}</td><td><b>${pct(tot[i])}</b></td><td>${tot[i] > 0.0005 ? '多' : tot[i] < -0.0005 ? '空' : '平'}</td><td>${barCell(tot[i], mx)}</td></tr>`).join('');
-  $('#posnote').textContent = `另有 FADE00 日内腿：每天 00:30 UTC 若开盘 30 分钟涨跌超过前 20 天 1σ 就反向进场，04:00 平仓，三个币合计规模 ${pct(p.fade00_size, 1)} 净值（每币 ${pct(p.fade00_size / 3, 1)}）。CTA 4H 仓位每 4 小时更新，这里只显示当天第一根。`;
+  $('#posnote').textContent = `日频以 UTC 00:00（北京时间 08:00）为新交易日起点，08:05 首次计算。CTA 4H 规则在北京时间 00:00、04:00、08:00、12:00、16:00、20:00 决策；此页目前只显示目标日第一根 4H 目标，尚未接入盘中跟踪。FADE00 规则在北京时间 08:30 判断：若开盘 30 分钟涨跌超过前 20 天 1σ 就反向进场，12:00 平仓；三个币合计规模 ${pct(p.fade00_size, 1)} 策略净值（每币 ${pct(p.fade00_size / 3, 1)}）。`;
   const legs = Object.entries(p.by_leg || {});
   $('#legtab').innerHTML = `<tr><th>腿</th>${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
     legs.map(([k, v]) => `<tr><td>${k}</td>${C.map(c => `<td>${v[c] == null ? '—' : pct(v[c])}</td>`).join('')}</tr>`).join('');
