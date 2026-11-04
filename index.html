@@ -112,6 +112,21 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="note" id="navnote"></div>
     </div>
 
+    <div class="card" id="track-card">
+      <div class="row">
+        <h2 style="margin:0">跟踪以来（分钟级）</h2>
+        <div class="seg" id="trange">
+          <button data-t="1d">1 天</button><button data-t="1w" class="on">1 周</button><button data-t="1m">1 个月</button><button data-t="all">纸面以来</button>
+        </div>
+      </div>
+      <div class="status" id="feed-status" role="status"></div>
+      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘账户单位净值</span><span id="round-legend" hidden><i style="background:var(--nav)"></i>实盘取整后模型</span></div>
+      <div class="chart"><canvas id="track"></canvas></div>
+      <div class="sub" style="margin:10px 0 4px">回撤（相对所选区间内高点）</div>
+      <div class="chart small"><canvas id="trackdd"></canvas></div>
+      <div class="note" id="tracknote"></div>
+    </div>
+
     <div class="card" id="intraday-card">
       <div class="row"><h2 style="margin:0">盘中模型估算</h2><span class="tag">重建估算，非账户成交</span></div>
       <div class="status" id="intraday-status" role="status"></div>
@@ -146,6 +161,8 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="tiles" id="runtime-tiles"></div>
       <div class="scroll"><table id="runtime-positions"></table></div>
       <div class="note" id="runtime-note"></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">最近成交</h3>
+      <div class="scroll"><table id="runtime-fills"></table></div>
     </div>
 
     <div class="card">
@@ -177,17 +194,54 @@ const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).
 const pct = (x, d = 2) => (x >= 0 ? '+' : '') + (x * 100).toFixed(d) + '%';
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let ENC = null, DATA = null, charts = {}, sessionPassword = null, refreshTimer = null, refreshing = false, runtimeMode = 'paper';
+let FEED = null, FEED_CHANNEL = null, FEED_TRIED = '', LIVE_CFG = null;
+// Real-time feed: A = S3 (1 min, URL from live_config.json once the bucket exists), B = public data repo (5 min), else daily only.
+const FEED_B = 'https://raw.githubusercontent.com/self-798/book-tracker-live/data/live.enc.json';
+const FEED_MAX_AGE = { A: 180, B: 900 };
 
+async function openEnvelope(env, pw) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(env.salt), iterations: env.iter }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(env.iv) }, key, b64(env.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
 async function decrypt(pw, fresh = false) {
   if (!ENC || fresh) {
     const response = await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(20000) });
     if (!response.ok) throw new Error('snapshot unavailable');
     ENC = await response.json();
   }
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
-  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(ENC.salt), iterations: ENC.iter }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(ENC.iv) }, key, b64(ENC.ct));
-  return JSON.parse(new TextDecoder().decode(pt));
+  return openEnvelope(ENC, pw);
+}
+async function feedFrom(url, pw) {
+  const response = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const feed = await openEnvelope(await response.json(), pw);
+  if (feed.feed !== 'v6_live_feed') throw new Error('not a feed');
+  return feed;
+}
+async function loadFeed(pw) {
+  if (LIVE_CFG === null) {
+    try { const r = await fetch('live_config.json?t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(10000) }); LIVE_CFG = r.ok ? await r.json() : {}; } catch (e) { LIVE_CFG = {}; }
+  }
+  const tried = [];
+  for (const [name, url] of [['A', LIVE_CFG && LIVE_CFG.a_url], ['B', FEED_B]]) {
+    if (!url) { tried.push(`${name} 未配置`); continue; }
+    try {
+      const feed = await feedFrom(url, pw), age = (Date.now() - Date.parse(feed.generated_at_utc)) / 1000;
+      if (!Number.isFinite(age) || age > FEED_MAX_AGE[name]) { tried.push(`${name} 过期 ${Math.round(age / 60)} 分钟`); if (!FEED || name === 'B') { FEED = FEED || feed; } continue; }
+      FEED = feed; FEED_CHANNEL = name; FEED_TRIED = tried.join('，'); return;
+    } catch (e) { tried.push(`${name} 不可用`); }
+  }
+  FEED_CHANNEL = null; FEED_TRIED = tried.join('，');
+}
+// The feed replaces the daily file's intraday snapshot and account snapshots only when it is newer.
+function applyFeed() {
+  if (!FEED || !DATA) return;
+  const m = FEED.model, cur = DATA.model_intraday;
+  if (m && m.status === 'ok' && (!cur || !cur.asof_utc || Date.parse(m.asof_utc) > Date.parse(cur.asof_utc))) DATA.model_intraday = { ...(cur || {}), ...m };
+  DATA.runtime = DATA.runtime || {};
+  for (const [mode, key] of [['paper', 'paper_account'], ['live', 'live_account']]) if (FEED[key]) DATA.runtime[mode] = FEED[key];
 }
 function store(get, v) { try { if (get) return localStorage.getItem(KEY); if (v === null) localStorage.removeItem(KEY); else localStorage.setItem(KEY, v); } catch (e) { return null; } }
 
@@ -197,6 +251,7 @@ async function unlock(pw, remember) {
   if (remember) store(false, pw);
   sessionPassword = pw;
   $('#gate').style.display = 'none'; $('#app').style.display = 'block';
+  try { await loadFeed(pw); applyFeed(); } catch (e) { /* feed is optional */ }
   render();
   $('#refresh-status').textContent = '页面每 60 秒检查更新；账户与策略数据各按自己的时间显示。';
   clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000);
@@ -210,8 +265,8 @@ async function refreshData() {
   refreshing = true;
   try {
     const next = await decrypt(sessionPassword, true);
-    if (JSON.stringify(next) !== JSON.stringify(DATA)) { DATA = next; render(); }
-    else { drawRuntime(); drawIntraday(); }
+    try { await loadFeed(sessionPassword); } catch (e) { /* keep last feed */ }
+    DATA = next; applyFeed(); render();
     $('#refresh-status').classList.remove('warn');
     $('#refresh-status').textContent = `已检查更新 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · 每 60 秒检查`;
   } catch (e) {
@@ -245,8 +300,12 @@ function render() {
   ];
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
   drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
+  drawTrack($('#trange button.on')?.dataset.t || '1w'); drawFeedStatus();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
+  });
+  document.querySelectorAll('#trange button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x === b)); drawTrack(b.dataset.t);
   });
   $('#navnote').textContent = DATA.paper_seeded_until ? `纸面跟踪 ${DATA.paper_start} 到 ${DATA.paper_seeded_until} 的日收益是网站建立时（2026-11-04）补记的，之后按日首次记录。此曲线为模型收益，未代表模拟撮合或实盘账户收益。` : '此曲线为模型收益，未代表模拟撮合或实盘账户收益。';
 }
@@ -364,12 +423,73 @@ function drawRuntime() {
     const row = runtimeRow([healthy && Array.isArray(snapshot.positions) ? '已对账，无持仓' : '暂无可确认的实际持仓']); row.firstChild.colSpan = 5; table.append(row);
   }
   note.textContent = '实际持仓来自账户快照，与上方策略目标分别记录。缺失数值显示 —；净值未接入时不以 1 代替。';
+  drawFills();
 }
 document.querySelectorAll('#runtime-mode button').forEach(button => button.addEventListener('click', () => {
   runtimeMode = button.dataset.mode;
   document.querySelectorAll('#runtime-mode button').forEach(b => b.classList.toggle('on', b === button));
   drawRuntime();
 }));
+
+const utcLabel = t => new Date(t).toISOString().slice(5, 16).replace('T', ' ');
+function drawFeedStatus() {
+  const el = $('#feed-status');
+  if (FEED && FEED_CHANNEL) {
+    const age = Math.max(0, Math.round((Date.now() - Date.parse(FEED.generated_at_utc)) / 1000));
+    el.classList.toggle('warn', age > 120);
+    el.textContent = `实时数据：通道 ${FEED_CHANNEL}（${FEED_CHANNEL === 'A' ? 'S3，每分钟' : 'GitHub 备用，约 5–10 分钟'}）· 生成于 ${FEED.generated_at_utc} · ${age < 120 ? age + ' 秒前' : Math.round(age / 60) + ' 分钟前'}${FEED_TRIED ? ' · ' + FEED_TRIED : ''}`;
+  } else {
+    el.classList.add('warn');
+    el.textContent = `实时数据暂不可用（${FEED_TRIED || '未取得'}），以下为按日记录${FEED ? '与最后一次实时快照' : ''}。`;
+  }
+}
+function dailyEquity() {             // same convention as drawNav('all'): first return ignored, then cumulative product
+  const N = DATA.nav, out = []; let e = 1;
+  N.forEach((x, i) => { if (i > 0) e *= 1 + x[1]; out.push([Date.parse(x[0] + 'T00:00:00Z') + 864e5, e, x[0]]); });
+  return out;
+}
+function drawTrack(range) {
+  const E = dailyEquity(), p0 = Date.parse(DATA.paper_start + 'T00:00:00Z');
+  const baseRow = [...E].reverse().find(x => x[0] <= p0) || E[0], base = baseRow[1];
+  let pts = E.filter(x => x[0] >= p0).map(x => [x[0], x[1] / base, 'd']);
+  pts.unshift([baseRow[0], 1, 'd']);
+  const curve = FEED?.model_curve?.points || [];
+  const lastDaily = pts[pts.length - 1][0];
+  for (const c of curve) { const t = Date.parse(c[0]); if (Number.isFinite(t) && t > lastDaily - 864e5) pts.push([t, c[1] / base, 'm']); }
+  pts.sort((a, b) => a[0] - b[0]);
+  const live = (FEED?.live_curve?.points || []).map(x => [Date.parse(x[0]), +x[1]]).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]));
+  const rounded = (FEED?.rounded_curve?.points || []).map(x => [Date.parse(x[0]), +x[1]]).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]));
+  const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, '1m': now - 30 * 864e5, all: baseRow[0] }[range];
+  const inWin = a => { const k = a.findIndex(x => x[0] >= from); return k < 0 ? a.slice(-1) : a.slice(Math.max(0, k - 1)); };
+  const P = inWin(pts), L = inWin(live), R = inWin(rounded);
+  const times = [...new Set([...P, ...L, ...R].map(x => x[0]))].sort((a, b) => a - b);
+  const at = (a) => { const m = new Map(a.map(x => [x[0], x[1]])); return times.map(t => m.has(t) ? m.get(t) : null); };
+  const pv = at(P), lv = at(L), rv = at(R);
+  let peak = -Infinity; const dd = pv.map(v => { if (v == null) return null; peak = Math.max(peak, v); return (v / peak - 1) * 100; });
+  $('#live-legend').hidden = !L.length; $('#round-legend').hidden = !R.length;
+  const grid = css('--grid'), tx = css('--text-2');
+  const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false } },
+    scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
+  charts.track && charts.track.destroy(); charts.trackdd && charts.trackdd.destroy();
+  const labels = times.map(utcLabel);
+  charts.track = new Chart($('#track'), { type: 'line', data: { labels, datasets: [
+      { label: '纸面模型', data: pv, borderColor: css('--paper'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true },
+      { label: '实盘单位净值', data: lv, borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true },
+      { label: '实盘取整模型', data: rv, borderColor: css('--nav'), borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4, spanGaps: true }] },
+    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => c.raw == null ? null : `${c.dataset.label} ${c.raw.toFixed(5)}（${pct(c.raw - 1, 3)}）` } } } } });
+  charts.trackdd = new Chart($('#trackdd'), { type: 'line', data: { labels, datasets: [{ label: '回撤', data: dd, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: true, borderWidth: 1.5, pointRadius: 0, spanGaps: true }] },
+    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => c.raw == null ? null : `回撤 ${c.raw.toFixed(3)}%` } } },
+      scales: { ...base0.scales, y: { ...base0.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
+  const nMin = P.filter(x => x[2] === 'm').length;
+  $('#tracknote').textContent = `以纸面开始前一日（${DATA.paper_start} 之前）为 1。完整 UTC 日用按日纸面记录，之后接盘中模型分钟点（本区间 ${nMin} 个，分钟曲线自 2026-11-04 起记录；7 天以前按 5 分钟抽样）。时间为 UTC，横轴按点排列、非等距。盘中点是模型估算，不是账户成交；实盘线在账户接入后出现，按出入金调整。`;
+}
+function drawFills() {
+  const table = $('#runtime-fills'); table.replaceChildren();
+  const fills = runtimeMode === 'live' ? FEED?.recent_fills?.fills : FEED?.paper_fills?.fills;
+  table.append(runtimeRow(['时间（UTC）', '合约', '方向', '数量', '价格', '所属腿', '相对 1m VWAP（bp）'], true));
+  if (!Array.isArray(fills) || !fills.length) { const row = runtimeRow(['暂无成交记录']); row.firstChild.colSpan = 7; table.append(row); return; }
+  fills.slice(0, 20).forEach(f => table.append(runtimeRow([runtimeText(f.time_utc), runtimeText(f.instrument), runtimeText(f.side), runtimeNumber(f.quantity, 6), runtimeNumber(f.price, 4), runtimeText(f.leg), runtimeNumber(f.slippage_bp, 2)])));
+}
 
 function drawNav(r) {
   const N = DATA.nav, last = new Date(N[N.length - 1][0]);
