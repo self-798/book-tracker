@@ -328,28 +328,37 @@ async function unlock(pw, remember) {
   $('#gate').style.display = 'none'; $('#app').style.display = 'block';
   try { await loadFeed(pw); applyFeed(); } catch (e) { /* feed is optional */ }
   render();
-  $('#refresh-status').textContent = '页面每 60 秒检查更新；账户与策略数据各按自己的时间显示。';
+  $('#refresh-status').textContent = '实时数据每 60 秒刷新，日频数据每 5 分钟刷新。';
   clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000);
 }
 $('#f').addEventListener('submit', e => { e.preventDefault(); unlock($('#pw').value.trim(), $('#rem').checked); });
 $('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); location.reload(); });
 const saved = store(true); if (saved) unlock(saved, true);
 
-async function refreshData() {
+// The real-time feed (S3, ~40 KB) refreshes every minute on its own; the daily snapshot (GitHub Pages, ~100 KB, changes a
+// few times a day) refreshes every 5 minutes.  A failure of one never blocks the other.
+let lastDaily = Date.now(), dailyFailed = false;
+async function refreshData(force = false) {
   if (!sessionPassword || refreshing) return;
   refreshing = true;
   try {
-    const next = await decrypt(sessionPassword, true);
+    const prevFeed = FEED?.generated_at_utc;
     try { await loadFeed(sessionPassword); } catch (e) { /* keep last feed */ }
-    DATA = next; applyFeed(); render();
-    $('#refresh-status').classList.remove('warn');
-    $('#refresh-status').textContent = `已检查更新 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · 每 60 秒检查`;
+    if (force || Date.now() - lastDaily > 5 * 60000 || dailyFailed) {
+      try { DATA = await decrypt(sessionPassword, true); lastDaily = Date.now(); dailyFailed = false; }
+      catch (e) { dailyFailed = true; }                 // keep the last daily snapshot
+    }
+    applyFeed(); render();
+    const ok = FEED_CHANNEL && FEED?.generated_at_utc !== undefined;
+    $('#refresh-status').classList.toggle('warn', !ok || dailyFailed);
+    $('#refresh-status').textContent = `已刷新 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · 实时数据每 60 秒${ok ? '' : '（本次未取到）'}、日频数据每 5 分钟${dailyFailed ? '（日频本次失败，显示上次结果）' : ''}${FEED?.generated_at_utc !== prevFeed ? '' : ' · 实时数据尚无新版本'}`;
   } catch (e) {
     $('#refresh-status').classList.add('warn');
-    $('#refresh-status').textContent = '更新暂时失败，正在显示上次成功取得的数据；稍后自动重试。';
-    drawRuntime();
+    $('#refresh-status').textContent = '刷新暂时失败，正在显示上次成功取得的数据；稍后自动重试。';
   } finally { refreshing = false; }
 }
+// Background tabs throttle timers: refresh as soon as the page becomes visible again.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshData(); });
 
 function stats(r) {
   if (!r.length) return { ret: 0, sr: NaN, mdd: 0 };
