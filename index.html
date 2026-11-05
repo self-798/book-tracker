@@ -491,9 +491,11 @@ function drawTrack() {
   let pts = E.filter(x => x[0] >= p0).map(x => [x[0], x[1] / base, 'd']);
   pts.unshift([baseRow[0], 1, 'd']);
   const curve = FEED?.model_curve?.points || [];
-  const lastDaily = pts[pts.length - 1][0];
-  for (const c of curve) { const t = Date.parse(c[0]); if (Number.isFinite(t) && t > lastDaily - 864e5) pts.push([t, c[1] / base, 'm']); }
+  // Minute/5-minute points replace the daily points they cover; daily points stay only before the first intraday point.
+  const mins = curve.map(c => [Date.parse(c[0]), c[1] / base, 'm']).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]));
+  if (mins.length) { const t0 = Math.min(...mins.map(x => x[0])); pts = pts.filter(x => x[0] < t0).concat(mins); }
   pts.sort((a, b) => a[0] - b[0]);
+  const bfUntil = Date.parse(FEED?.model_curve?.backfill_until || '');
   // Account curves start at 1 on their own first day; re-base them onto the paper line at that moment so the lines are comparable.
   const rebase = arr => {
     const a = (arr || []).map(x => [Date.parse(x[0]), +x[1]]).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]));
@@ -534,7 +536,8 @@ function drawTrack() {
       scales: { ...base0.scales, y: { ...base0.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
   const nMin = P.filter(x => x[2] === 'm').length;
   const stepTxt = { 0: '原始点', 300: '每 5 分钟取末值', 3600: '每 1 小时取末值', 14400: '每 4 小时取末值', 86400: '每 UTC 日取末值' }[TRACK.step] || '';
-  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。完整 UTC 日用按日纸面记录，之后接盘中模型分钟点（本区间 ${nMin} 个，分钟曲线自 2026-11-04 起记录；7 天以前按 5 分钟抽样，比 5 分钟更细的采样只对近 7 天有效）。时间为 UTC，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；目前按账户权益相对首次观测计算，尚未剔除出入金，划转资金会显示为涨跌。`;
+  const bfTxt = Number.isFinite(bfUntil) ? `${utcLabel(bfUntil)} 之前为 5 分钟回补估算：日初持仓 × 5 分钟收盘价，日内残差线性摊到当日，使每日收盘严格等于记录的纸面日收益；未重放 FADE、T3/T4 突破与 4H CTA 的日内变化。之后为盘中模型逐分钟重放。` : '';
+  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为 UTC，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；目前按账户权益相对首次观测计算，尚未剔除出入金，划转资金会显示为涨跌。`;
 }
 function drawFills() {
   const table = $('#runtime-fills'); table.replaceChildren();
