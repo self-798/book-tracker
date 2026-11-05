@@ -185,6 +185,25 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="scroll"><table id="legtab"></table></div>
     </div>
 
+    <div class="card" id="vol-card" hidden>
+      <h2>模型仓位与波动率控制后仓位</h2>
+      <div class="sub" id="voltday"></div>
+      <div class="scroll"><table id="voltab"></table></div>
+      <div class="note" id="volnote"></div>
+    </div>
+
+    <div class="card" id="dhist-card" hidden>
+      <h2>日频历史持仓与收益</h2>
+      <div class="scroll" style="max-height:420px;overflow-y:auto"><table id="dhisttab"></table></div>
+      <div class="note">仓位为该 UTC 日 00:00 起的波动率控制后目标（日频各腿 + CTA 4H 首根），占策略净值。模型日收益已记录的用纸面记录，其余为模型重建值；FADE 贡献 = FADE00 当日收益 × 15%。</div>
+    </div>
+
+    <div class="card" id="h4-card" hidden>
+      <h2>CTA 4H 历史仓位</h2>
+      <div class="scroll" style="max-height:420px;overflow-y:auto"><table id="h4tab"></table></div>
+      <div class="note">每根 4H（UTC）的 CTA 信号仓位（原始）与乘以系数后计入账本的仓位。最近一根之后的盘中变化见上方"盘中实时"。</div>
+    </div>
+
     <div class="card">
       <h2>历史目标仓位</h2>
       <div class="scroll"><table id="histtab"></table></div>
@@ -317,7 +336,7 @@ function render() {
   ];
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
   drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
-  drawTrack(); drawFeedStatus();
+  drawTrack(); drawFeedStatus(); drawDetail();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
   });
@@ -619,6 +638,25 @@ function drawPositions() {
     (Object.keys(live).length ? sec(`盘中实时（模型重放，${asof ? utcLabel(Date.parse(asof)) + ' UTC' : ''}）`) +
       ['CTA_4H', 'T3', 'T4', 'FADE00'].map(k => `<tr><td>${{ CTA_4H: 'CTA 4H（当前 4H）', T3: 'T3 周突破', T4: 'T4 收缩突破', FADE00: 'FADE00 开盘反转' }[k]}</td>${C.map(c => cell(live[k]?.[c])).join('')}</tr>`).join('') +
       `<tr><td><b>当前合计（全部腿）</b></td>${C.map(c => cell(live.__total?.[c])).join('')}</tr>` : '');
+}
+function drawDetail() {
+  const D = FEED?.positions_detail, C = ['BTC', 'ETH', 'BNB'];
+  ['vol-card', 'dhist-card', 'h4-card'].forEach(id => $('#' + id).hidden = !D);
+  if (!D) return;
+  const f = (v, d = 2) => v == null || !Number.isFinite(+v) ? '—' : pct(+v, d);
+  const legs = D.legs.filter(l => l.leg !== 'B' && (C.some(c => Math.abs(l.raw?.[c] || 0) > 1e-9) || C.some(c => Math.abs(l.final[c]) > 1e-9)));
+  const tot = C.map(c => legs.reduce((s, l) => s + (+l.final[c] || 0), 0));
+  $('#voltday').textContent = `目标日 ${D.target_day}（UTC 00:00 起）· 未开仓的腿（如本周尚未记入的 T3）不列出`;
+  $('#voltab').innerHTML = `<tr><th rowspan="2">腿</th><th colspan="3">模型信号仓位</th><th rowspan="2">波动率系数</th><th colspan="3">控制后仓位</th></tr><tr>${C.map(c => `<th>${c}</th>`).join('')}${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
+    legs.map(l => `<tr><td>${l.leg}</td>${C.map(c => `<td>${f(l.raw?.[c])}</td>`).join('')}<td>${l.coef == null ? '—' : '× ' + l.coef.toFixed(3)}</td>${C.map(c => `<td>${f(l.final[c])}</td>`).join('')}</tr>`).join('') +
+    `<tr><td><b>合计</b></td><td colspan="3"></td><td></td>${tot.map(v => `<td><b>${f(v)}</b></td>`).join('')}</tr>`;
+  $('#volnote').textContent = '信号仓位是各腿规则直接给出的仓位（单腿满仓为 ±100%）；' + D.vol_control + '。控制后仓位占策略净值，实盘再乘下单基数（1500）取整下单。';
+  const rows = [...D.daily.rows].reverse();
+  $('#dhisttab').innerHTML = `<tr><th>日期（UTC）</th>${C.map(c => `<th>${c}</th>`).join('')}<th>总敞口</th><th>模型日收益</th><th>其中 FADE</th></tr>` +
+    rows.map(r => `<tr><td>${r[0]}</td>${[1, 2, 3].map(i => `<td>${f(r[i])}</td>`).join('')}<td>${r[4] == null ? '—' : (r[4] * 100).toFixed(1) + '%'}</td><td class="${r[5] > 0 ? 'pos' : r[5] < 0 ? 'neg' : ''}">${r[5] == null ? '当日进行中' : pct(r[5], 3)}</td><td>${r[6] == null ? '—' : pct(r[6], 3)}</td></tr>`).join('');
+  const h = [...D.cta4h.rows].reverse();
+  $('#h4tab').innerHTML = `<tr><th rowspan="2">4H 起点（UTC）</th><th colspan="3">CTA 信号仓位</th><th colspan="3">计入账本仓位</th></tr><tr>${C.map(c => `<th>${c}</th>`).join('')}${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
+    h.map(r => `<tr><td>${r[0].replace('T', ' ').replace('Z', '')}</td>${r.slice(1).map(v => `<td>${f(v)}</td>`).join('')}</tr>`).join('');
 }
 function drawHistory() {
   const H = [...DATA.position_history].reverse(), C = ['BTC', 'ETH', 'BNB'];
