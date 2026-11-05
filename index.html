@@ -167,7 +167,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="scroll"><table id="risk-pos"></table></div>
       <h3 style="font-size:14px;margin:18px 0 6px">进行中的订单任务 / FADE 账本</h3>
       <div class="scroll"><table id="risk-jobs"></table></div>
-      <h3 style="font-size:14px;margin:18px 0 6px">最近 24 小时告警</h3>
+      <h3 style="font-size:14px;margin:18px 0 6px">最近 24 小时告警（同类合并）</h3>
       <div class="scroll"><table id="risk-alerts"></table></div>
     </div>
 
@@ -871,8 +871,11 @@ function drawStatus() {
   L.push(['单日止损', S.halted ? 'r' : dl != null && dl >= warn ? 'y' : 'g', S.halted ? '已熔断' : dl == null ? '—' : `今日 ${uu(-dl)}`, `北京 08:00 起亏损 ${dl == null ? '—' : dl.toFixed(2)}U；${warn}U 黄灯，${stop}U 熔断（熔断只禁止加仓，不平仓，次日 08:00 解除）`]);
   const fa = ageS(FEED?.generated_at_utc);
   L.push(['实时数据', fa == null ? 'n' : fa <= 180 ? 'g' : fa <= 900 ? 'y' : 'r', fmtAge(fa), `通道 ${FEED_CHANNEL || '—'}；生成于 ${bj(FEED?.generated_at_utc)}`]);
-  const errs = A.filter(a => a.level === 'error'), warns = A.filter(a => a.level === 'warn');
-  L.push(['24 小时告警', errs.length ? 'r' : warns.length ? 'y' : 'g', errs.length ? `${errs.length} 条错误` : warns.length ? `${warns.length} 条提示` : '无', A.slice(0, 3).map(a => `${bj(a.t)} ${a.msg}`).join('；') || '无']);
+  // Only conditions that are still active colour the light; resolved ones are listed as history.
+  const act = A.filter(a => a.active), errs = act.filter(a => a.level === 'error'), warns = act.filter(a => a.level === 'warn');
+  const resolved = A.filter(a => !a.active && a.level !== 'info').length;
+  L.push(['告警', errs.length ? 'r' : warns.length ? 'y' : 'g', errs.length ? `${errs.length} 项错误进行中` : warns.length ? `${warns.length} 项提示进行中` : '无进行中',
+    (act.length ? '进行中：' + act.map(a => `${a.msg}（自 ${bj(a.first).slice(11)}）`).join('；') + '。' : '当前没有进行中的告警。') + (resolved ? ` 最近 24 小时已恢复 ${resolved} 项，见"风险"页。` : '')]);
   $('#status-time').textContent = `更新于 ${bj(FEED?.generated_at_utc)}`;
   $('#lights').innerHTML = L.map(([k, c, v, d], i) => `<button class="light" data-i="${i}" title="${esc(d)}"><span class="dot ${c}"></span><span><div class="k">${k}</div><div class="v">${esc(v)}</div></span></button>`).join('');
   document.querySelectorAll('#lights .light').forEach(b => b.onclick = () => { $('#light-detail').textContent = L[+b.dataset.i][0] + '：' + L[+b.dataset.i][3]; });
@@ -909,7 +912,8 @@ function drawRisk() {
     (jobs.map(j => `<tr><td>挂单任务</td><td>${j.symbol}</td><td>${j.side} · 已挂 ${j.age_s} 秒 · 改价 ${j.requotes} 次</td></tr>`).join('') +
      fade.map(([k, f]) => `<tr><td>FADE</td><td>${k}</td><td>持仓 ${f.open} · 止损价 ${f.stop_price ?? '—'} · 止损单 ${f.stop_order ? '已挂' : '无'}${f.triggered_at ? ' · 已触发' : ''}</td></tr>`).join('') || '<tr><td colspan="3">无</td></tr>');
   const A = FEED?.alerts || [];
-  $('#risk-alerts').innerHTML = '<tr><th>时间（北京）</th><th>来源</th><th>级别</th><th>内容</th></tr>' + (A.map(a => `<tr><td>${bj(a.t).slice(5)}</td><td>${a.source}</td><td><span class="badge ${a.level === 'error' ? 'r' : a.level === 'warn' ? 'y' : ''}">${a.level === 'error' ? '错误' : a.level === 'warn' ? '提示' : '信息'}</span></td><td>${esc(a.msg)}</td></tr>`).join('') || '<tr><td colspan="4">无</td></tr>');
+  const src = { watchdog: '看门狗', executor: '执行器', golive: '自动上线' };
+  $('#risk-alerts').innerHTML = '<tr><th>状态</th><th>级别</th><th>首次 → 最近（北京）</th><th>次数</th><th>来源</th><th>内容</th></tr>' + (A.map(a => `<tr><td><span class="badge ${a.active ? (a.level === 'error' ? 'r' : 'y') : a.level === 'info' ? '' : 'g'}">${a.active ? '进行中' : a.level === 'info' ? '信息' : '已恢复'}</span></td><td>${a.level === 'error' ? '错误' : a.level === 'warn' ? '提示' : '信息'}</td><td>${bj(a.first).slice(5)}${a.count > 1 ? ' → ' + bj(a.last).slice(11) : ''}</td><td>${a.count}</td><td>${src[a.source] || a.source}</td><td>${esc(a.msg)}</td></tr>`).join('') || '<tr><td colspan="6">无</td></tr>');
 }
 function drawAttrib() {
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
