@@ -49,6 +49,22 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .tctl { margin-top: 8px; gap: 8px; flex-wrap: wrap; }
 .tdates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--text-2); }
 .tdates input { font: inherit; font-size: 13px; color: var(--text); background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; max-width: 100%; color-scheme: light dark; }
+.tabs { position: sticky; top: 0; z-index: 5; display: flex; gap: 4px; overflow-x: auto; background: var(--bg); padding: 8px 0; margin: 0 0 8px; border-bottom: 1px solid var(--border); scrollbar-width: none; }
+.tabs button { flex: 0 0 auto; background: transparent; border: 1px solid var(--border); color: var(--text-2); border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 14px; cursor: pointer; }
+.tabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tab-off { display: none !important; }
+.lights { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; }
+.light { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; cursor: pointer; text-align: left; background: transparent; font: inherit; color: var(--text); }
+.light .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex: 0 0 10px; }
+.light .k { font-size: 12px; color: var(--text-2); } .light .v { font-size: 14px; font-weight: 500; }
+.dot.g { background: #0ca30c; } .dot.y { background: #fab219; } .dot.r { background: #d03b3b; } .dot.n { background: #898781; }
+.badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); white-space: nowrap; }
+.badge.g { border-color: #0ca30c; color: #0ca30c; } .badge.y { border-color: #c98500; color: #c98500; } .badge.r { border-color: #d03b3b; color: #d03b3b; }
+.bar { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; margin-top: 6px; } .bar > i { display: block; height: 100%; background: var(--accent); }
+.bar > i.y { background: #fab219; } .bar > i.r { background: #d03b3b; }
+.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px 16px; font-size: 13px; }
+.kv div { display: flex; justify-content: space-between; border-bottom: 1px dashed var(--border); padding: 4px 0; } .kv b { font-weight: 500; }
+.heat td { text-align: center; font-variant-numeric: tabular-nums; }
 .viewopts { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; font-size: 13px; color: var(--text-2); margin: 4px 0 12px; }
 .viewopts label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .lnk { background: transparent; border: 0; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; padding: 2px 4px; }
@@ -108,6 +124,72 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <label><input type="checkbox" data-card="livechart-card" checked> 实盘净值与盈亏</label>
       <label><input type="checkbox" data-card="nav-card" checked> 回测净值图</label>
       <label><input type="checkbox" data-card="track-card" checked> 纸面跟踪图</label>
+    </div>
+
+    <nav class="tabs" id="tabs" aria-label="页面">
+      <button data-tab="overview" class="on">概览</button><button data-tab="live">实盘</button><button data-tab="model">模型</button><button data-tab="exec">执行</button><button data-tab="risk">风险</button>
+    </nav>
+
+    <div class="card" id="status-card">
+      <div class="row"><h2 style="margin:0">系统状态</h2><span class="sub" id="status-time"></span></div>
+      <div class="lights" id="lights"></div>
+      <div class="note" id="light-detail">点任意一项查看详情。</div>
+    </div>
+
+    <div class="card" id="kpi-card">
+      <div class="tiles" id="kpi-tiles" style="margin:0"></div>
+    </div>
+
+    <div class="card" id="timeline-card">
+      <h2>今日事件（交易日从北京 08:00 起）</h2>
+      <div class="scroll"><table id="timeline"></table></div>
+    </div>
+
+    <div class="card" id="attrib-card" hidden>
+      <h2>实盘对纸面：偏差与归因</h2>
+      <div class="sub" id="attrib-score"></div>
+      <div class="scroll"><table id="attrib-tab"></table></div>
+      <div class="note">每天只比较同一时间窗口（当天第一条到最后一条归因记录，上线当天从上线后开始）。差额 = 实盘 − 纸面 = 模型自身（理想仓位 − 纸面：模型成本假设、VWAP 成交时点、模型资金费）+ 取整（取整目标 − 理想仓位）+ 时点（实际持仓 − 取整目标：挂单等待/改价期间）+ 执行成本（−滑点 − 手续费）+ 资金费（实际）+ 残差。理想仓位 = 模型权重 × 1500 ÷ 价格。单位 U。偏差分数需要至少 5 个完整交易日。</div>
+    </div>
+
+    <div class="card" id="orders-card" hidden>
+      <h2>订单全过程</h2>
+      <div class="tiles" id="order-stats"></div>
+      <div class="scroll" style="max-height:420px;overflow-y:auto"><table id="orders-tab"></table></div>
+      <div class="note">挂单成交率 = 未超时、完整以挂单成交的单 ÷ 已结束的挂单。用时 = 下单到最后一笔成交。改价 = 跟随盘口重挂的次数（每 5 秒最多一次，5 分钟未成交转市价）。</div>
+    </div>
+
+    <div class="card" id="risk-card" hidden>
+      <h2>风险</h2>
+      <div class="tiles" id="risk-tiles"></div>
+      <div class="kv" id="risk-kv"></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">持仓与强平距离</h3>
+      <div class="scroll"><table id="risk-pos"></table></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">进行中的订单任务 / FADE 账本</h3>
+      <div class="scroll"><table id="risk-jobs"></table></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">最近 24 小时告警</h3>
+      <div class="scroll"><table id="risk-alerts"></table></div>
+    </div>
+
+    <div class="card" id="perf-card" hidden>
+      <div class="row">
+        <h2 style="margin:0">绩效报告</h2>
+        <div class="seg" id="perf-src"><button data-p="backtest" class="on">回测（样本内）</button><button data-p="paper">纸面</button><button data-p="live">实盘</button></div>
+      </div>
+      <div class="sub" id="perf-meta"></div>
+      <div class="kv" id="perf-kv"></div>
+      <div id="perf-full">
+        <div class="sub" style="margin:14px 0 4px">滚动夏普（90 天 / 180 天，每周一点）</div>
+        <div class="chart small"><canvas id="rollsr"></canvas></div>
+        <div class="sub" style="margin:14px 0 4px">日收益分布</div>
+        <div class="chart small"><canvas id="hist"></canvas></div>
+        <h3 style="font-size:14px;margin:18px 0 6px">前 5 大回撤</h3>
+        <div class="scroll"><table id="perf-dd"></table></div>
+        <h3 style="font-size:14px;margin:18px 0 6px">月度收益热力图</h3>
+        <div class="scroll"><table id="perf-heat" class="heat"></table></div>
+      </div>
+      <div id="perf-short"><div class="scroll" style="max-height:320px;overflow-y:auto"><table id="perf-daily"></table></div></div>
+      <div class="note">指标按日收益计算（年化 ×365）：夏普 = 均值 ÷ 标准差 × √365；Sortino 用下行波动；Calmar = 年化 ÷ |最大回撤|；胜率 = 盈利天数占比；盈亏比 = 平均盈利日 ÷ 平均亏损日。样本少于 30 天只列每日收益。实盘日收益 = 当日盈亏 ÷ 1500（与纸面同口径）。</div>
     </div>
 
     <div class="card" id="livechart-card" hidden>
@@ -179,7 +261,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       </details>
     </div>
 
-    <div class="card">
+    <div class="card" id="pos-card">
       <h2>策略目标仓位 <span class="tag" id="tday"></span></h2>
       <div class="scroll"><table id="postab"></table></div>
       <div class="note" id="posnote"></div>
@@ -219,7 +301,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="scroll"><table id="runtime-fills"></table></div>
     </div>
 
-    <div class="card">
+    <div class="card" id="legs-card">
       <h2>分腿目标仓位</h2>
       <div class="scroll"><table id="legtab"></table></div>
     </div>
@@ -243,12 +325,12 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="note">每根 4H（北京时间）的 CTA 信号仓位（原始）与乘以系数后计入账本的仓位。最近一根之后的盘中变化见上方"盘中实时"。</div>
     </div>
 
-    <div class="card">
+    <div class="card" id="histpos-card">
       <h2>历史目标仓位</h2>
       <div class="scroll"><table id="histtab"></table></div>
     </div>
 
-    <div class="card">
+    <div class="card" id="monthly-card">
       <h2>月度收益</h2>
       <div class="scroll"><table id="mtab"></table></div>
     </div>
@@ -385,6 +467,8 @@ function render() {
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
   drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
   drawTrack(); drawFeedStatus(); drawDetail(); drawWallet(); drawCost(); drawLiveChart(); applyView();
+  for (const f of [drawStatus, drawTimeline, drawRisk, drawAttrib, drawOrders, drawPerf]) { try { f(); } catch (e) { console.error(f.name, e); } }
+  applyTab();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
   });
@@ -744,6 +828,142 @@ function drawLiveChart() {
   document.querySelectorAll('#lrange button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#lrange button').forEach(x => x.classList.toggle('on', x === b)); LRANGE = b.dataset.l; drawLiveChart();
   });
+}
+
+// ============================================================== site 2.0: tabs, status, risk, timeline, attribution, orders, perf
+const TAB_OF = { 'status-card': 'overview', 'kpi-card': 'overview', 'track-card': 'overview', 'timeline-card': 'overview',
+  'livechart-card': 'live', 'wallet-card': 'live', 'attrib-card': 'live', 'runtime-card': 'live',
+  'tiles': 'model', 'nav-card': 'model', 'perf-card': 'model', 'intraday-card': 'model', 'pos-card': 'model', 'legs-card': 'model', 'vol-card': 'model',
+  'dhist-card': 'model', 'h4-card': 'model', 'histpos-card': 'model', 'monthly-card': 'model',
+  'cost-card': 'exec', 'orders-card': 'exec', 'risk-card': 'risk' };
+let TAB = 'overview';
+try { TAB = localStorage.getItem('v6_tab') || 'overview'; } catch (e) {}
+function applyTab() {
+  Object.entries(TAB_OF).forEach(([id, t]) => { const el = document.getElementById(id); if (el) el.classList.toggle('tab-off', t !== TAB); });
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === TAB));
+  document.querySelectorAll('#viewopts label').forEach(l => { const id = l.querySelector('input').dataset.card; l.style.display = TAB_OF[id] === TAB ? '' : 'none'; });
+  $('#viewopts').style.display = [...document.querySelectorAll('#viewopts label')].some(l => l.style.display !== 'none') ? '' : 'none';
+}
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => {
+  TAB = b.dataset.tab; try { localStorage.setItem('v6_tab', TAB); } catch (e) {}
+  applyTab(); if (DATA) render(); window.scrollTo({ top: 0 });
+}));
+const ageS = iso => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? Math.round((Date.now() - t) / 1000) : null; };
+const fmtAge = a => a == null ? '—' : a < 120 ? a + ' 秒前' : a < 7200 ? Math.round(a / 60) + ' 分钟前' : Math.round(a / 3600) + ' 小时前';
+const pp = (x, d = 1) => x == null || !Number.isFinite(+x) ? '—' : (x * 100).toFixed(d) + '%';
+const uu = (v, d = 2) => v == null || !Number.isFinite(+v) ? '—' : (v >= 0 ? '+' : '') + (+v).toFixed(d) + 'U';
+const esc = x => String(x ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function drawStatus() {
+  const S = FEED?.status, R = FEED?.risk, A = FEED?.alerts || [];
+  $('#status-card').hidden = !S; if (!S) return;
+  const L = [];
+  // heartbeat lag measured at feed generation (the feed's own age has its own light)
+  const hbT = Date.parse(S.heartbeat_utc || ''), fgT = Date.parse(FEED?.generated_at_utc || ''), hb = Number.isFinite(hbT) && Number.isFinite(fgT) ? Math.max(0, Math.round((fgT - hbT) / 1000)) : null;
+  L.push(['执行器', hb == null ? 'n' : hb <= 60 ? 'g' : hb <= 180 ? 'y' : 'r', hb == null ? '无心跳' : hb <= 60 ? '运行中' : `心跳滞后 ${hb} 秒`, `最近心跳 ${bj(S.heartbeat_utc)}；最近下单 ${S.last_submit_utc ? bj(S.last_submit_utc) : '—'}；最近成交 ${S.last_fill_utc ? bj(S.last_fill_utc) : '—'}（本次运行以来）`]);
+  const sw = S.switches || {};
+  L.push(['实盘开关', sw.LIVE_DISABLED ? 'r' : sw.LIVE_APPROVED ? 'g' : 'y', sw.LIVE_DISABLED ? '已停止' : sw.LIVE_APPROVED ? '实盘下单中' : '影子模式', `LIVE_APPROVED=${sw.LIVE_APPROVED ? '有' : '无'}；LIVE_DISABLED=${sw.LIVE_DISABLED ? '有' : '无'}；GOLIVE_DISABLED=${sw.GOLIVE_DISABLED ? '有' : '无'}`]);
+  const h = S.health || {};
+  L.push(['对账', h.status === 'ok' && h.reconciled ? 'g' : 'r', h.status === 'ok' ? '正常' : (h.status || '未知'), `启动对账 ${h.last_reconcile_at_utc ? bj(h.last_reconcile_at_utc) : '—'}；Nautilus 之后持续对账；${(h.reasons || []).join('，') || '无异常'}`]);
+  const dv = Object.entries(S.deviation || {}), bad = dv.filter(([, d]) => d.lots > 1.01), since = S.deviation_since || {};
+  const devState = !dv.length ? 'n' : !bad.length ? 'g' : bad.some(([k]) => ageS(since[k]) > 900) && !(S.jobs || []).length ? 'r' : 'y';
+  L.push(['持仓对目标', devState, !dv.length ? '—' : !bad.length ? '一致' : `${bad.length} 个币偏离`, dv.map(([k, d]) => `${k} 持仓 ${d.pos} / 目标 ${d.target}（${d.lots} 手）`).join('；') + ((S.jobs || []).length ? `；${S.jobs.length} 个挂单任务进行中` : '')]);
+  const dl = S.daily_loss, warn = S.daily_loss_warn || 20, stop = S.daily_loss_stop || 30;
+  L.push(['单日止损', S.halted ? 'r' : dl != null && dl >= warn ? 'y' : 'g', S.halted ? '已熔断' : dl == null ? '—' : `今日 ${uu(-dl)}`, `北京 08:00 起亏损 ${dl == null ? '—' : dl.toFixed(2)}U；${warn}U 黄灯，${stop}U 熔断（熔断只禁止加仓，不平仓，次日 08:00 解除）`]);
+  const fa = ageS(FEED?.generated_at_utc);
+  L.push(['实时数据', fa == null ? 'n' : fa <= 180 ? 'g' : fa <= 900 ? 'y' : 'r', fmtAge(fa), `通道 ${FEED_CHANNEL || '—'}；生成于 ${bj(FEED?.generated_at_utc)}`]);
+  const errs = A.filter(a => a.level === 'error'), warns = A.filter(a => a.level === 'warn');
+  L.push(['24 小时告警', errs.length ? 'r' : warns.length ? 'y' : 'g', errs.length ? `${errs.length} 条错误` : warns.length ? `${warns.length} 条提示` : '无', A.slice(0, 3).map(a => `${bj(a.t)} ${a.msg}`).join('；') || '无']);
+  $('#status-time').textContent = `更新于 ${bj(FEED?.generated_at_utc)}`;
+  $('#lights').innerHTML = L.map(([k, c, v, d], i) => `<button class="light" data-i="${i}" title="${esc(d)}"><span class="dot ${c}"></span><span><div class="k">${k}</div><div class="v">${esc(v)}</div></span></button>`).join('');
+  document.querySelectorAll('#lights .light').forEach(b => b.onclick = () => { $('#light-detail').textContent = L[+b.dataset.i][0] + '：' + L[+b.dataset.i][3]; });
+  const W = FEED?.live_wallet, X = FEED?.exec_cost?.total;
+  const tiles = [['今日盈亏', uu(W?.pnl_today), '北京 08:00 起'], ['上线以来', uu(W?.pnl_since_live), W ? `÷300 ${pct(W.pnl_since_live / 300, 2)} · ÷1500 ${pct(W.pnl_since_live / 1500, 3)}` : ''],
+    ['账户权益', W ? W.equity.toFixed(2) + 'U' : '—', W ? `钱包 ${W.wallet_balance.toFixed(2)}U` : ''], ['总敞口', R ? R.gross.toFixed(0) + 'U' : '—', R ? `本金的 ${R.gross_x_capital.toFixed(2)} 倍 · 净 ${R.net.toFixed(0)}U` : ''],
+    ['执行成本', X ? (X.total_bp >= 0 ? '+' : '') + X.total_bp.toFixed(2) + 'bp' : '—', X ? `模型假设 ${X.model_bp.toFixed(0)}bp · ${X.fills} 笔` : '']];
+  $('#kpi-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
+}
+function drawTimeline() {
+  const T = FEED?.timeline; $('#timeline-card').hidden = !T; if (!T) return;
+  const st = { done: ['g', '已执行'], pending: ['', '待执行'], no_trade: ['', '无交易'], before_live: ['', '上线前'] };
+  $('#timeline').innerHTML = '<tr><th>时间（北京）</th><th>事件</th><th>状态</th><th>成交</th></tr>' + T.map(e => `<tr><td>${bj(e.t).slice(5)}</td><td>${esc(e.label)}</td><td><span class="badge ${(st[e.state] || ['', e.state])[0]}">${(st[e.state] || ['', e.state])[1]}</span></td><td>${(e.fills || []).map(f => `${f.symbol.replace('USDC', '')} ${f.side === 'BUY' ? '买' : '卖'} ${f.qty}@${f.price}`).join('，') || '—'}</td></tr>`).join('');
+}
+function drawRisk() {
+  const R = FEED?.risk, S = FEED?.status, W = FEED?.live_wallet; $('#risk-card').hidden = !R; if (!R) return;
+  const barc = (v, y, r) => `<div class="bar"><i class="${v >= r ? 'r' : v >= y ? 'y' : ''}" style="width:${Math.min(100, Math.max(0, v * 100)).toFixed(1)}%"></i></div>`;
+  const rem = R.stop_remaining, stop = R.daily_loss_stop || 30, used = R.daily_loss == null ? 0 : Math.max(0, R.daily_loss) / stop;
+  $('#risk-tiles').innerHTML = [
+    ['总敞口', R.gross.toFixed(0) + 'U', `本金 ${R.gross_x_capital.toFixed(2)} 倍 · 上限 1200U` + barc(R.cap_total_use, .7, .9)],
+    ['净敞口', (R.net >= 0 ? '+' : '') + R.net.toFixed(0) + 'U', `本金 ${R.net_x_capital.toFixed(2)} 倍`],
+    ['单币最大', (R.cap_symbol_use * 600).toFixed(0) + 'U', '上限 600U' + barc(R.cap_symbol_use, .7, .9)],
+    ['保证金占用', pp(R.margin_use, 1), R.margin?.initial != null ? `初始 ${R.margin.initial.toFixed(1)}U · 维持 ${R.margin.maint.toFixed(1)}U` : '5 分钟内更新'],
+    ['止损剩余', rem == null ? '—' : rem.toFixed(1) + 'U', `今日亏损 ${R.daily_loss == null ? '—' : R.daily_loss.toFixed(2)}U / ${stop}U` + barc(used, 20 / stop, 1)]]
+    .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
+  $('#risk-kv').innerHTML = [['杠杆设置', Object.entries(R.leverage || {}).map(([k, v]) => `${k.replace('USDC', '')} ${v}x`).join(' · ') || '—'],
+    ['钱包余额', W ? W.wallet_balance.toFixed(2) + 'U' : '—'], ['可用余额', W ? W.available.toFixed(2) + 'U' : '—'], ['保证金余额', R.margin?.margin_balance != null ? R.margin.margin_balance.toFixed(2) + 'U' : '—']]
+    .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+  const liq = Object.fromEntries((R.liquidation || []).map(x => [x.symbol, x]));
+  $('#risk-pos').innerHTML = '<tr><th>合约</th><th>持仓</th><th>名义（U）</th><th>标记价</th><th>强平价</th><th>距强平</th><th>杠杆</th></tr>' +
+    ((W?.positions || []).map(p => `<tr><td>${p.symbol}</td><td>${p.qty}</td><td>${p.notional.toFixed(1)}</td><td>${(+p.mark).toFixed(2)}</td><td>${liq[p.symbol] ? liq[p.symbol].liq.toFixed(2) : '—（多头无强平或很远）'}</td><td>${liq[p.symbol] ? pct(liq[p.symbol].distance, 0) : '—'}</td><td>${(R.leverage || {})[p.symbol] ?? '—'}x</td></tr>`).join('') || '<tr><td colspan="7">无持仓</td></tr>');
+  const jobs = S?.jobs || [], fade = Object.entries(S?.fade || {}).filter(([, f]) => f.open || f.stop_order);
+  $('#risk-jobs').innerHTML = '<tr><th>类型</th><th>合约</th><th>内容</th></tr>' +
+    (jobs.map(j => `<tr><td>挂单任务</td><td>${j.symbol}</td><td>${j.side} · 已挂 ${j.age_s} 秒 · 改价 ${j.requotes} 次</td></tr>`).join('') +
+     fade.map(([k, f]) => `<tr><td>FADE</td><td>${k}</td><td>持仓 ${f.open} · 止损价 ${f.stop_price ?? '—'} · 止损单 ${f.stop_order ? '已挂' : '无'}${f.triggered_at ? ' · 已触发' : ''}</td></tr>`).join('') || '<tr><td colspan="3">无</td></tr>');
+  const A = FEED?.alerts || [];
+  $('#risk-alerts').innerHTML = '<tr><th>时间（北京）</th><th>来源</th><th>级别</th><th>内容</th></tr>' + (A.map(a => `<tr><td>${bj(a.t).slice(5)}</td><td>${a.source}</td><td><span class="badge ${a.level === 'error' ? 'r' : a.level === 'warn' ? 'y' : ''}">${a.level === 'error' ? '错误' : a.level === 'warn' ? '提示' : '信息'}</span></td><td>${esc(a.msg)}</td></tr>`).join('') || '<tr><td colspan="4">无</td></tr>');
+}
+function drawAttrib() {
+  const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
+  const sc = A.score;
+  $('#attrib-score').textContent = sc ? `偏差分数（${sc.days} 个完整交易日）：年化跟踪误差 ${pct(sc.te_ann, 2)} · 日均绝对偏差 ${sc.mean_abs_bp.toFixed(1)}bp · 累计偏差 ${uu(sc.cum_gap_u)}` : `偏差分数：样本不足（完整交易日 ${A.full_days}/${A.min_days_for_score}）`;
+  const c = v => `<td>${uu(v, 3)}</td>`;
+  $('#attrib-tab').innerHTML = '<tr><th>交易日</th><th>窗口（北京）</th><th>纸面</th><th>实盘</th><th>差额</th><th>模型自身</th><th>取整</th><th>时点</th><th>执行成本</th><th>资金费</th><th>残差</th></tr>' +
+    [...A.days].reverse().map(d => `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(d.paper)}${c(d.live)}<td><b>${uu(d.gap, 3)}</b></td>${c(d.model_vs_ideal)}${c(d.rounding)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(d.residual)}</tr>`).join('');
+}
+function drawOrders() {
+  const O = FEED?.orders; $('#orders-card').hidden = !O; if (!O) return;
+  const s = O.stats || {};
+  $('#order-stats').innerHTML = [['订单数', s.orders ?? '—', `市价 ${s.market_orders ?? 0} · 拒单 ${s.rejected ?? 0}`], ['挂单成交率', pp(s.maker_fill_rate, 0), `挂单 ${s.maker_orders ?? 0} 张 · 转市价 ${s.timeout_to_market ?? 0}`],
+    ['成交用时', s.avg_secs_to_fill == null ? '—' : s.avg_secs_to_fill + ' 秒', s.p90_secs_to_fill == null ? '' : `90% 分位 ${s.p90_secs_to_fill} 秒`], ['平均改价', s.avg_requotes == null ? '—' : s.avg_requotes + ' 次', '每张挂单']]
+    .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
+  const stt = { filled: ['g', '已成交'], open: ['y', '进行中'], canceled: ['', '已撤'], rejected: ['r', '拒单'] };
+  $('#orders-tab').innerHTML = '<tr><th>下单（北京）</th><th>合约</th><th>方向</th><th>数量</th><th>类型</th><th>腿</th><th>状态</th><th>改价</th><th>用时</th><th>成交均价</th><th>方式</th></tr>' +
+    (O.recent || []).map(o => `<tr><td>${bj(o.t_submit).slice(5)}</td><td>${o.symbol}</td><td>${o.side === 'BUY' ? '买' : '卖'}</td><td>${o.qty}</td><td>${{ LIMIT_GTX: '挂单', MARKET: '市价', STOP_LIMIT: '止损' }[o.type] || o.type}</td><td>${esc(o.leg || '—')}</td><td><span class="badge ${(stt[o.status] || [''])[0]}">${(stt[o.status] || ['', o.status])[1]}${o.timeout ? '·转市价' : ''}</span></td><td>${o.requotes}</td><td>${o.secs_to_fill == null ? '—' : o.secs_to_fill + 's'}</td><td>${o.avg_px ?? '—'}</td><td>${o.liquidity === 'MAKER' ? '挂单' : o.liquidity === 'TAKER' ? '吃单' : '—'}</td></tr>`).join('');
+}
+let PERF_SRC = 'backtest';
+function drawPerf() {
+  const P = FEED?.perf; $('#perf-card').hidden = !P; if (!P) return;
+  document.querySelectorAll('#perf-src button').forEach(b => b.onclick = () => { PERF_SRC = b.dataset.p; document.querySelectorAll('#perf-src button').forEach(x => x.classList.toggle('on', x === b)); drawPerf(); });
+  const B = P[PERF_SRC], m = B?.metrics;
+  $('#perf-meta').textContent = B ? `${B.start} → ${B.end} · ${m?.days ?? 0} 天${B.insufficient ? ' · 样本不足 30 天，仅供参考' : ''}` : '暂无数据（实盘满 1 个完整交易日后出现）';
+  const f = (v, d = 2) => v == null ? '—' : (+v).toFixed(d);
+  $('#perf-kv').innerHTML = !m ? '' : [['累计收益', pct(m.total, 2)], ['年化收益', pct(m.cagr, 1)], ['年化波动', pp(m.vol, 1)], ['夏普', f(m.sharpe)], ['Sortino', f(m.sortino)], ['Calmar', f(m.calmar)],
+    ['最大回撤', pct(m.mdd, 2)], ['最长回撤', m.mdd_days + ' 天'], ['胜率', pp(m.win, 1)], ['盈亏比', f(m.pl_ratio)], ['最好一天', pct(m.best, 2)], ['最差一天', pct(m.worst, 2)]]
+    .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+  const full = B && !B.insufficient && B.rolling_sharpe;
+  $('#perf-full').style.display = full ? '' : 'none'; $('#perf-short').style.display = B && !full ? '' : 'none';
+  charts.rollsr && charts.rollsr.destroy(); charts.hist && charts.hist.destroy();
+  if (full) {
+    const tx = css('--text-2'), grid = css('--grid'), r90 = B.rolling_sharpe['90'], r180 = B.rolling_sharpe['180'];
+    const m180 = new Map(r180.map(x => [x[0], x[1]]));
+    const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false } },
+      scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
+    charts.rollsr = new Chart($('#rollsr'), { type: 'line', data: { labels: r90.map(x => x[0]), datasets: [
+      { label: '90 天', data: r90.map(x => x[1]), borderColor: css('--accent'), borderWidth: 1.5, pointRadius: 0 },
+      { label: '180 天', data: r90.map(x => m180.get(x[0]) ?? null), borderColor: css('--paper'), borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, spanGaps: true }] },
+      options: { ...base0, plugins: { legend: { display: true, labels: { color: tx, boxWidth: 12 } } } } });
+    const H = B.hist, w = (H.hi - H.lo) / H.counts.length;
+    charts.hist = new Chart($('#hist'), { type: 'bar', data: { labels: H.counts.map((_, i) => ((H.lo + (i + .5) * w) * 100).toFixed(2) + '%'), datasets: [{ data: H.counts, backgroundColor: H.counts.map((_, i) => H.lo + (i + .5) * w >= 0 ? css('--long') : css('--short')), borderRadius: 2 }] },
+      options: { ...base0, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => c.raw + ' 天' } } } } });
+    $('#perf-dd').innerHTML = '<tr><th>开始</th><th>谷底</th><th>恢复</th><th>深度</th><th>持续（交易日）</th></tr>' + (B.top_dd || []).map(d => `<tr><td>${d.start}</td><td>${d.trough}</td><td>${d.recover || '未恢复'}</td><td>${pct(d.depth, 2)}</td><td>${d.days}</td></tr>`).join('');
+    const years = [...new Set(Object.keys(B.monthly).map(k => k.slice(0, 4)))].sort().reverse();
+    const cell = v => { if (v == null) return '<td>—</td>'; const a = Math.min(1, Math.abs(v) / 0.03); const col = v >= 0 ? css('--long') : css('--short'); return `<td style="background:${col}${Math.round(a * 0.55 * 255).toString(16).padStart(2, '0')}">${(v * 100).toFixed(1)}</td>`; };
+    $('#perf-heat').innerHTML = '<tr><th>年</th>' + Array.from({ length: 12 }, (_, i) => `<th>${i + 1}月</th>`).join('') + '<th>全年</th></tr>' + years.map(y => {
+      const ms = Array.from({ length: 12 }, (_, i) => B.monthly[`${y}-${String(i + 1).padStart(2, '0')}`]);
+      const yr = ms.filter(v => v != null).reduce((e, v) => e * (1 + v), 1) - 1;
+      return `<tr><td>${y}</td>${ms.map(cell).join('')}<td><b>${(yr * 100).toFixed(1)}%</b></td></tr>`; }).join('');
+  } else if (B) {
+    $('#perf-daily').innerHTML = '<tr><th>日期</th><th>日收益</th><th>折合（÷1500 口径，U）</th></tr>' + [...(B.daily || [])].reverse().map(([d, r]) => `<tr><td>${d}</td><td>${pct(r, 3)}</td><td>${uu(r * 1500, 2)}</td></tr>`).join('');
+  }
 }
 function drawCost() {
   const X = FEED?.exec_cost; $('#cost-card').hidden = !X || !X.total; if (!X || !X.total) return;
