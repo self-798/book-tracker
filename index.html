@@ -130,12 +130,12 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <div class="tdates">
           <label>起 <input type="datetime-local" id="tfrom" step="60"></label>
           <label>止 <input type="datetime-local" id="tto" step="60"></label>
-          <span class="sub">UTC</span>
+          <span class="sub">北京时间</span>
           <button id="treset" class="lnk" type="button">重置</button>
         </div>
       </div>
       <div class="status" id="feed-status" role="status"></div>
-      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘账户权益</span><span id="round-legend" hidden><i style="background:var(--nav)"></i>模拟（Demo）账户权益</span></div>
+      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘（上线以来盈亏 ÷ 1500，已剔除出入金）</span></div>
       <div class="chart"><canvas id="track"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">回撤（相对所选区间内高点）</div>
       <div class="chart small"><canvas id="trackdd"></canvas></div>
@@ -164,11 +164,29 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="note" id="posnote"></div>
     </div>
 
+    <div class="card" id="wallet-card" hidden>
+      <h2>实盘账户（币安 USDC 合约，每 5 分钟）</h2>
+      <div class="sub" id="wallet-meta"></div>
+      <div class="tiles" id="wallet-tiles"></div>
+      <div class="scroll"><table id="wallet-pos"></table></div>
+      <div class="note">盈亏 = 上线以来已实现盈亏 + 手续费 + 资金费 + 当前未实现盈亏，已剔除充值/划转；收益率分母为下单基数 1500 时与纸面模型收益可比，分母为本金 300 时为账户实际收益率。今日从北京 08:00（UTC 0 点）起算。</div>
+    </div>
+
+    <div class="card" id="cost-card" hidden>
+      <h2>执行成本（滑点 + 手续费）</h2>
+      <div class="sub" id="cost-meta"></div>
+      <div class="scroll"><table id="cost-sum"></table></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">逐笔</h3>
+      <div class="scroll" style="max-height:360px;overflow-y:auto"><table id="cost-fills"></table></div>
+      <div class="note">滑点基准 = 决策（下单）后下一根 1 分钟 K 线的 VWAP（成交额 ÷ 成交量），与回测成交口径一致；滑点 &gt; 0 表示比基准差。执行成本 = 滑点 + 手续费；模型假设为每边 5bp（FADE 3bp），差额即实盘相对模型多花或省下的成本。按成交名义加权。</div>
+    </div>
+
+
     <div class="card" id="runtime-card">
       <div class="row">
         <h2 style="margin:0">账户净值与实际持仓</h2>
         <div class="seg" id="runtime-mode" aria-label="账户模式">
-          <button data-mode="paper" class="on">实时模拟</button><button data-mode="live">实盘</button>
+          <button data-mode="live" class="on">实盘</button>
         </div>
       </div>
       <div class="status" id="runtime-status" role="status"></div>
@@ -195,13 +213,13 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     <div class="card" id="dhist-card" hidden>
       <h2>日频历史持仓与收益</h2>
       <div class="scroll" style="max-height:420px;overflow-y:auto"><table id="dhisttab"></table></div>
-      <div class="note">仓位为该 UTC 日 00:00 起的波动率控制后目标（日频各腿 + CTA 4H 首根），占策略净值。模型日收益已记录的用纸面记录，其余为模型重建值；FADE 贡献 = FADE00 当日收益 × 15%。</div>
+      <div class="note">仓位为该交易日（北京 08:00 起）的波动率控制后目标（日频各腿 + CTA 4H 首根），占策略净值。模型日收益已记录的用纸面记录，其余为模型重建值；FADE 贡献 = FADE00 当日收益 × 15%。</div>
     </div>
 
     <div class="card" id="h4-card" hidden>
       <h2>CTA 4H 历史仓位</h2>
       <div class="scroll" style="max-height:420px;overflow-y:auto"><table id="h4tab"></table></div>
-      <div class="note">每根 4H（UTC）的 CTA 信号仓位（原始）与乘以系数后计入账本的仓位。最近一根之后的盘中变化见上方"盘中实时"。</div>
+      <div class="note">每根 4H（北京时间）的 CTA 信号仓位（原始）与乘以系数后计入账本的仓位。最近一根之后的盘中变化见上方"盘中实时"。</div>
     </div>
 
     <div class="card">
@@ -227,7 +245,7 @@ const $ = s => document.querySelector(s);
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const pct = (x, d = 2) => (x >= 0 ? '+' : '') + (x * 100).toFixed(d) + '%';
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-let ENC = null, DATA = null, charts = {}, sessionPassword = null, refreshTimer = null, refreshing = false, runtimeMode = 'paper';
+let ENC = null, DATA = null, charts = {}, sessionPassword = null, refreshTimer = null, refreshing = false, runtimeMode = 'live';
 let FEED = null, FEED_CHANNEL = null, FEED_TRIED = '', LIVE_CFG = null;
 // Real-time feed: A = S3 (1 min, URL from live_config.json once the bucket exists), B = public data repo (5 min), else daily only.
 const FEED_B = 'https://raw.githubusercontent.com/self-798/book-tracker-live/data/live.enc.json';
@@ -323,7 +341,7 @@ const since = (d) => DATA.nav.filter(x => x[0] >= d).map(x => x[1]);
 
 function render() {
   const N = DATA.nav, last = N[N.length - 1][0];
-  $('#meta').textContent = `数据截至 ${DATA.data_end}（UTC）· 最近更新 ${DATA.updated} · 纸面跟踪自 ${DATA.paper_start}，v6 冻结于 ${DATA.v6_freeze}`;
+  $('#meta').textContent = `数据截至 ${DATA.data_end}（UTC）· 最近更新 ${bj(String(DATA.updated).replace(' UTC', 'Z').replace(' ', 'T'))}（北京）· 纸面跟踪自 ${DATA.paper_start}，v6 冻结于 ${DATA.v6_freeze}`;
   const ytd = since(last.slice(0, 4) + '-01-01');
   const d30 = N.slice(-30).map(x => x[1]);
   const bt = N.filter(x => x[2] === 'bt').map(x => x[1]), sbt = stats(bt);
@@ -336,7 +354,7 @@ function render() {
   ];
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
   drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
-  drawTrack(); drawFeedStatus(); drawDetail();
+  drawTrack(); drawFeedStatus(); drawDetail(); drawWallet(); drawCost();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
   });
@@ -409,7 +427,7 @@ function drawIntraday() {
   status.textContent = `${labels[stale ? 'stale' : model.status] || '估算状态未知'} · ${coverage.complete_book === true ? '覆盖完整 v6' : '仅覆盖部分策略'}${coverage.complete_book === true && !complete ? ' · 暂无法连接完整日净值' : ''}${stale ? ' · 显示最后一次快照，非此刻持仓' : ''}`;
   status.classList.toggle('warn', !complete || stale);
   const beijing = Number.isFinite(time) ? new Date(time + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 16) + ' 北京时间' : '—';
-  meta.textContent = `UTC 交易日 ${runtimeText(model.trade_day_utc)} · 估值时刻 ${runtimeText(model.asof_utc)} · ${beijing}`;
+  meta.textContent = `UTC 交易日 ${runtimeText(model.trade_day_utc)} · 估值时刻 ${beijing}`;
   tiles.append(
     runtimeTile(coverage.complete_book === true ? '当日模型净值贡献' : '已覆盖部分净值贡献', contribution(value.net_return), '占交易日开始时组合净值'),
     runtimeTile('截至昨日模型净值', runtimeNumber(value.base_model_nav, 6), `完整日 ${runtimeText(value.base_nav_date)}`),
@@ -453,7 +471,7 @@ function drawRuntime() {
   const labels = { ok: '正常', stale: '数据过期', degraded: '部分数据不可用', disconnected: '连接中断' };
   status.textContent = `${modeLabel} · ${rejected ? '账户快照校验失败，显示上次可用状态 · ' : ''}${labels[h.status] || '状态未知'}${!fresh ? ' · 快照时间过期或不可用' : ''}${h.reconciled !== true ? ' · 尚未完成对账' : ''}`;
   status.classList.toggle('warn', !healthy || rejected);
-  meta.textContent = `账户 ${runtimeText(snapshot.account_alias)} · 账户观测 ${runtimeText(snapshot.observed_at_utc)} · 最近对账 ${runtimeText(h.last_reconcile_at_utc)}`;
+  meta.textContent = `账户 ${runtimeText(snapshot.account_alias)} · 账户观测 ${bj(snapshot.observed_at_utc)} · 最近对账 ${h.last_reconcile_at_utc ? bj(h.last_reconcile_at_utc) : "—"}（北京）`;
   tiles.append(
     runtimeTile('账户净值', runtimeNumber(account.unit_nav, 6), '独立计算并剔除出入金影响'),
     runtimeTile('账户权益', runtimeNumber(account.equity, 2), runtimeText(account.currency)),
@@ -478,13 +496,15 @@ document.querySelectorAll('#runtime-mode button').forEach(button => button.addEv
   drawRuntime();
 }));
 
-const utcLabel = t => new Date(t).toISOString().slice(5, 16).replace('T', ' ');
+// All displayed times are Beijing time (UTC+8); data and trading days stay on UTC (day = Beijing 08:00 → 08:00).
+const utcLabel = t => new Date(t + 288e5).toISOString().slice(5, 16).replace('T', ' ');
+const bj = v => { const t = typeof v === 'number' ? v : Date.parse(v); return Number.isFinite(t) ? new Date(t + 288e5).toISOString().slice(0, 16).replace('T', ' ') : (v ?? '—'); };
 function drawFeedStatus() {
   const el = $('#feed-status');
   if (FEED && FEED_CHANNEL) {
     const age = Math.max(0, Math.round((Date.now() - Date.parse(FEED.generated_at_utc)) / 1000));
     el.classList.toggle('warn', age > 120);
-    el.textContent = `实时数据：通道 ${FEED_CHANNEL}（${FEED_CHANNEL === 'A' ? 'S3，每分钟' : 'GitHub 备用，约 5–10 分钟'}）· 生成于 ${FEED.generated_at_utc} · ${age < 120 ? age + ' 秒前' : Math.round(age / 60) + ' 分钟前'}${FEED_TRIED ? ' · ' + FEED_TRIED : ''}`;
+    el.textContent = `实时数据：通道 ${FEED_CHANNEL}（${FEED_CHANNEL === 'A' ? 'S3，每分钟' : 'GitHub 备用，约 5–10 分钟'}）· 生成于 ${bj(FEED.generated_at_utc)} · ${age < 120 ? age + ' 秒前' : Math.round(age / 60) + ' 分钟前'}${FEED_TRIED ? ' · ' + FEED_TRIED : ''}`;
   } else {
     el.classList.add('warn');
     el.textContent = `实时数据暂不可用（${FEED_TRIED || '未取得'}），以下为按日记录${FEED ? '与最后一次实时快照' : ''}。`;
@@ -497,8 +517,8 @@ function dailyEquity() {             // same convention as drawNav('all'): first
 }
 // Tracking chart view state: preset range or custom [from, to] (ms, UTC), and sampling step in seconds (0 = every point).
 const TRACK = { range: '1w', from: null, to: null, step: 0 };
-const fromLocalUTC = v => { if (!v) return null; const t = Date.parse(v + (v.length === 16 ? ':00' : '') + 'Z'); return Number.isFinite(t) ? t : null; };
-const toLocalUTC = t => new Date(t).toISOString().slice(0, 16);
+const fromLocalUTC = v => { if (!v) return null; const t = Date.parse(v + (v.length === 16 ? ':00' : '') + '+08:00'); return Number.isFinite(t) ? t : null; };   // inputs are Beijing time
+const toLocalUTC = t => new Date(t + 288e5).toISOString().slice(0, 16);
 // Keep the last observation of each UTC bucket (bucket close), so a 4 h sample is the value at the end of each 4 h block.
 function sample(a, step) {
   if (!step || a.length < 2) return a;
@@ -525,7 +545,7 @@ function drawTrack() {
     return a.map(x => [x[0], x[1] * anchor[1]]);
   };
   const live = rebase(FEED?.live_curve?.points);
-  const rounded = rebase(FEED?.paper_curve?.points);
+  const rounded = [];                       // demo account line removed (no demo; paper real-time tracking is the simulation)
   const now = Date.now();
   const preset = TRACK.range && { '1d': now - 864e5, '1w': now - 7 * 864e5, '1m': now - 30 * 864e5, all: baseRow[0] }[TRACK.range];
   const from = Math.max(baseRow[0], TRACK.range ? preset : (TRACK.from ?? baseRow[0]));
@@ -541,7 +561,7 @@ function drawTrack() {
   const at = (a) => { const m = new Map(a.map(x => [x[0], x[1]])); return times.map(t => m.has(t) ? m.get(t) : null); };
   const pv = at(P), lv = at(L), rv = at(R);
   let peak = -Infinity; const dd = pv.map(v => { if (v == null) return null; peak = Math.max(peak, v); return (v / peak - 1) * 100; });
-  $('#live-legend').hidden = !L.length; $('#round-legend').hidden = !R.length;
+  $('#live-legend').hidden = !L.length;
   const grid = css('--grid'), tx = css('--text-2');
   const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false } },
     scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
@@ -556,16 +576,16 @@ function drawTrack() {
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => c.raw == null ? null : `回撤 ${c.raw.toFixed(3)}%` } } },
       scales: { ...base0.scales, y: { ...base0.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
   const nMin = P.filter(x => x[2] === 'm').length;
-  const stepTxt = { 0: '原始点', 300: '每 5 分钟取末值', 3600: '每 1 小时取末值', 14400: '每 4 小时取末值', 86400: '每 UTC 日取末值' }[TRACK.step] || '';
+  const stepTxt = { 0: '原始点', 300: '每 5 分钟取末值', 3600: '每 1 小时取末值', 14400: '每 4 小时取末值', 86400: '每交易日（北京 08:00）取末值' }[TRACK.step] || '';
   const bfTxt = Number.isFinite(bfUntil) ? `${utcLabel(bfUntil)} 之前为 5 分钟回补估算：日初持仓 × 5 分钟收盘价，日内残差线性摊到当日，使每日收盘严格等于记录的纸面日收益；未重放 FADE、T3/T4 突破与 4H CTA 的日内变化。之后为盘中模型逐分钟重放。` : '';
-  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为 UTC，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；目前按账户权益相对首次观测计算，尚未剔除出入金，划转资金会显示为涨跌。`;
+  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为北京时间，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；实盘线 = 1 + 上线以来盈亏 ÷ 下单基数 1500（已剔除出入金），与纸面收益可比。`;
 }
 function drawFills() {
   const table = $('#runtime-fills'); table.replaceChildren();
   const fills = runtimeMode === 'live' ? FEED?.recent_fills?.fills : FEED?.paper_fills?.fills;
-  table.append(runtimeRow(['时间（UTC）', '合约', '方向', '数量', '价格', '所属腿', '相对 1m VWAP（bp）'], true));
+  table.append(runtimeRow(['时间（北京）', '合约', '方向', '数量', '价格', '所属腿', '相对 1m VWAP（bp）'], true));
   if (!Array.isArray(fills) || !fills.length) { const row = runtimeRow(['暂无成交记录']); row.firstChild.colSpan = 7; table.append(row); return; }
-  fills.slice(0, 20).forEach(f => table.append(runtimeRow([runtimeText(f.time_utc), runtimeText(f.instrument), runtimeText(f.side), runtimeNumber(f.quantity, 6), runtimeNumber(f.price, 4), runtimeText(f.leg), runtimeNumber(f.slippage_bp, 2)])));
+  fills.slice(0, 20).forEach(f => table.append(runtimeRow([runtimeText(bj(f.time_utc)), runtimeText(f.instrument), runtimeText(f.side), runtimeNumber(f.quantity, 6), runtimeNumber(f.price, 4), runtimeText(f.leg), runtimeNumber(f.slippage_bp ?? FEED?.exec_cost?.recent?.find(r => r.t === f.time_utc && r.symbol === f.instrument)?.slippage_bp, 2)])));
 }
 
 function drawNav(r) {
@@ -635,9 +655,35 @@ function drawPositions() {
     legs.map(([k, v]) => `<tr><td>${k}</td>${C.map(c => cell(v[c])).join('')}</tr>`).join('') +
     `<tr><td>CTA 4H（首根 4H）</td>${C.map(c => cell(p.cta4h?.[c])).join('')}</tr>` +
     `<tr><td><b>日初合计</b></td>${C.map(c => cell(daySum[c] + (+p.cta4h?.[c] || 0))).join('')}</tr>` +
-    (Object.keys(live).length ? sec(`盘中实时（模型重放，${asof ? utcLabel(Date.parse(asof)) + ' UTC' : ''}）`) +
+    (Object.keys(live).length ? sec(`盘中实时（模型重放，${asof ? utcLabel(Date.parse(asof)) + ' 北京' : ''}）`) +
       ['CTA_4H', 'T3', 'T4', 'FADE00'].map(k => `<tr><td>${{ CTA_4H: 'CTA 4H（当前 4H）', T3: 'T3 周突破', T4: 'T4 收缩突破', FADE00: 'FADE00 开盘反转' }[k]}</td>${C.map(c => cell(live[k]?.[c])).join('')}</tr>`).join('') +
       `<tr><td><b>当前合计（全部腿）</b></td>${C.map(c => cell(live.__total?.[c])).join('')}</tr>` : '');
+}
+function drawWallet() {
+  const W = FEED?.live_wallet; $('#wallet-card').hidden = !W; if (!W) return;
+  const u = (v, d = 2) => v == null ? '—' : (v >= 0 ? '+' : '') + (+v).toFixed(d) + 'U';
+  const age = Math.round((Date.now() - Date.parse(W.observed_at_utc)) / 60000);
+  $('#wallet-meta').textContent = `更新于 ${bj(W.observed_at_utc)}（${age} 分钟前）· 实盘自 ${bj(W.live_since_utc)} 起`;
+  const tiles = [['钱包余额', W.wallet_balance.toFixed(2) + 'U', `可用 ${W.available.toFixed(2)}U`],
+    ['账户权益', W.equity.toFixed(2) + 'U', `未实现 ${u(W.unrealized_pnl)}`],
+    ['今日盈亏', u(W.pnl_today), `北京 08:00 起`],
+    ['上线以来盈亏', u(W.pnl_since_live), `÷1500 ${pct(W.pnl_since_live / 1500, 3)} · ÷300 ${pct(W.pnl_since_live / 300, 2)}`],
+    ['手续费 / 资金费', `${u(W.fees_since_live, 3)} / ${u(W.funding_since_live, 3)}`, '上线以来']];
+  $('#wallet-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
+  $('#wallet-pos').innerHTML = `<tr><th>合约</th><th>数量</th><th>方向</th><th>开仓均价</th><th>标记价</th><th>名义（U）</th><th>未实现（U）</th><th>强平价</th></tr>` +
+    (W.positions.length ? W.positions.map(p => `<tr><td>${p.symbol}</td><td>${Math.abs(p.qty)}</td><td>${p.qty > 0 ? '多' : '空'}</td><td>${p.entry}</td><td>${(+p.mark).toFixed(2)}</td><td>${p.notional.toFixed(2)}</td><td>${u(p.unrealized, 3)}</td><td>${p.liq ? (+p.liq).toFixed(2) : '—'}</td></tr>`).join('')
+      : '<tr><td colspan="8">当前无持仓</td></tr>');
+}
+function drawCost() {
+  const X = FEED?.exec_cost; $('#cost-card').hidden = !X || !X.total; if (!X || !X.total) return;
+  const bp = v => v == null ? '—' : (v >= 0 ? '+' : '') + (+v).toFixed(2) + ' bp';
+  const u = v => v == null ? '—' : (v >= 0 ? '+' : '') + (+v).toFixed(3) + 'U';
+  $('#cost-meta').textContent = `成交 ${X.total.fills} 笔 · 名义 ${X.total.notional.toFixed(0)}U${X.pending ? ` · ${X.pending} 笔等待基准 K 线收盘` : ''}`;
+  const row = (name, a) => a ? `<tr><td>${name}</td><td>${a.fills}</td><td>${a.notional.toFixed(0)}</td><td>${bp(a.slippage_bp)}</td><td>${bp(a.fee_bp)}</td><td><b>${bp(a.total_bp)}</b></td><td>${bp(a.model_bp)}</td><td>${u(a.cost_u)}</td><td>${u(a.model_cost_u - a.cost_u)}</td></tr>` : '';
+  $('#cost-sum').innerHTML = `<tr><th>分组</th><th>笔数</th><th>名义（U）</th><th>滑点</th><th>手续费</th><th>执行成本</th><th>模型假设</th><th>成本（U）</th><th>比模型省（U）</th></tr>` +
+    row('<b>合计</b>', X.total) + row('挂单 maker', X.maker) + row('吃单 taker', X.taker) + Object.entries(X.by_symbol || {}).map(([k, v]) => row(k, v)).join('');
+  $('#cost-fills').innerHTML = `<tr><th>成交（北京）</th><th>合约</th><th>方向</th><th>数量</th><th>成交价</th><th>基准 VWAP</th><th>滑点</th><th>手续费</th><th>类型</th><th>腿</th></tr>` +
+    X.recent.map(r => `<tr><td>${bj(r.t)}</td><td>${r.symbol}</td><td>${r.side === 'BUY' ? '买' : '卖'}</td><td>${r.qty}</td><td>${r.price}</td><td>${r.bench_vwap == null ? '待收盘' : (+r.bench_vwap).toFixed(2)}</td><td>${bp(r.slippage_bp)}</td><td>${bp(r.fee_bp)}</td><td>${r.liquidity === 'MAKER' ? '挂单' : r.liquidity === 'TAKER' ? '吃单' : '—'}</td><td>${r.leg || '—'}</td></tr>`).join('');
 }
 function drawDetail() {
   const D = FEED?.positions_detail, C = ['BTC', 'ETH', 'BNB'];
@@ -646,22 +692,22 @@ function drawDetail() {
   const f = (v, d = 2) => v == null || !Number.isFinite(+v) ? '—' : pct(+v, d);
   const legs = D.legs.filter(l => l.leg !== 'B' && (C.some(c => Math.abs(l.raw?.[c] || 0) > 1e-9) || C.some(c => Math.abs(l.final[c]) > 1e-9)));
   const tot = C.map(c => legs.reduce((s, l) => s + (+l.final[c] || 0), 0));
-  $('#voltday').textContent = `目标日 ${D.target_day}（UTC 00:00 起）· 未开仓的腿（如本周尚未记入的 T3）不列出`;
+  $('#voltday').textContent = `目标日 ${D.target_day}（北京 08:00 起）· 未开仓的腿（如本周尚未记入的 T3）不列出`;
   $('#voltab').innerHTML = `<tr><th rowspan="2">腿</th><th colspan="3">模型信号仓位</th><th rowspan="2">波动率系数</th><th colspan="3">控制后仓位</th></tr><tr>${C.map(c => `<th>${c}</th>`).join('')}${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
     legs.map(l => `<tr><td>${l.leg}</td>${C.map(c => `<td>${f(l.raw?.[c])}</td>`).join('')}<td>${l.coef == null ? '—' : '× ' + l.coef.toFixed(3)}</td>${C.map(c => `<td>${f(l.final[c])}</td>`).join('')}</tr>`).join('') +
     `<tr><td><b>合计</b></td><td colspan="3"></td><td></td>${tot.map(v => `<td><b>${f(v)}</b></td>`).join('')}</tr>`;
   $('#volnote').textContent = '信号仓位是各腿规则直接给出的仓位（单腿满仓为 ±100%）；' + D.vol_control + '。控制后仓位占策略净值，实盘再乘下单基数（1500）取整下单。';
   const rows = [...D.daily.rows].reverse();
-  $('#dhisttab').innerHTML = `<tr><th>日期（UTC）</th>${C.map(c => `<th>${c}</th>`).join('')}<th>总敞口</th><th>模型日收益</th><th>其中 FADE</th></tr>` +
+  $('#dhisttab').innerHTML = `<tr><th>交易日（北京 08:00 起）</th>${C.map(c => `<th>${c}</th>`).join('')}<th>总敞口</th><th>模型日收益</th><th>其中 FADE</th></tr>` +
     rows.map(r => `<tr><td>${r[0]}</td>${[1, 2, 3].map(i => `<td>${f(r[i])}</td>`).join('')}<td>${r[4] == null ? '—' : (r[4] * 100).toFixed(1) + '%'}</td><td class="${r[5] > 0 ? 'pos' : r[5] < 0 ? 'neg' : ''}">${r[5] == null ? '当日进行中' : pct(r[5], 3)}</td><td>${r[6] == null ? '—' : pct(r[6], 3)}</td></tr>`).join('');
   const h = [...D.cta4h.rows].reverse();
-  $('#h4tab').innerHTML = `<tr><th rowspan="2">4H 起点（UTC）</th><th colspan="3">CTA 信号仓位</th><th colspan="3">计入账本仓位</th></tr><tr>${C.map(c => `<th>${c}</th>`).join('')}${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
-    h.map(r => `<tr><td>${r[0].replace('T', ' ').replace('Z', '')}</td>${r.slice(1).map(v => `<td>${f(v)}</td>`).join('')}</tr>`).join('');
+  $('#h4tab').innerHTML = `<tr><th rowspan="2">4H 起点（北京）</th><th colspan="3">CTA 信号仓位</th><th colspan="3">计入账本仓位</th></tr><tr>${C.map(c => `<th>${c}</th>`).join('')}${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
+    h.map(r => `<tr><td>${bj(r[0].replace('Z', ':00Z'))}</td>${r.slice(1).map(v => `<td>${f(v)}</td>`).join('')}</tr>`).join('');
 }
 function drawHistory() {
   const H = [...DATA.position_history].reverse(), C = ['BTC', 'ETH', 'BNB'];
   $('#histtab').innerHTML = `<tr><th>目标日</th>${C.map(c => `<th>${c} 合计</th>`).join('')}<th>FADE00 规模</th><th>生成时间</th></tr>` +
-    H.map(h => `<tr><td>${h.target_day}</td>${C.map(c => `<td>${pct((+h['daily_' + c]) + (+h['cta4h_' + c] || 0))}</td>`).join('')}<td>${pct(+h.fade00_size, 1)}</td><td>${h.run_at}</td></tr>`).join('');
+    H.map(h => `<tr><td>${h.target_day}</td>${C.map(c => `<td>${pct((+h['daily_' + c]) + (+h['cta4h_' + c] || 0))}</td>`).join('')}<td>${pct(+h.fade00_size, 1)}</td><td>${bj(String(h.run_at).replace(' UTC', 'Z').replace(' ', 'T'))}</td></tr>`).join('');
 }
 function drawMonthly() {
   const m = {};
