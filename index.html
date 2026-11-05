@@ -152,6 +152,12 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="note">每天只比较同一时间窗口（当天第一条到最后一条归因记录，上线当天从上线后开始）。差额 = 实盘 − 纸面 = 模型自身（理想仓位 − 纸面：模型成本假设、VWAP 成交时点、模型资金费）+ 取整（取整目标 − 理想仓位）+ 时点（实际持仓 − 取整目标：挂单等待/改价期间）+ 执行成本（−滑点 − 手续费）+ 资金费（实际）+ 残差。理想仓位 = 模型权重 × 1500 ÷ 价格。单位 U。偏差分数需要至少 5 个完整交易日。</div>
     </div>
 
+    <div class="card" id="decisions-card" hidden>
+      <h2>今日调仓决策（交易日从北京 08:00 起）</h2>
+      <div class="scroll"><table id="decisions"></table></div>
+      <div class="note">账户只交易所有腿合计、按最小下单量取整后的净目标。单腿（例如 CTA 4H）在 1500 名义下通常只有几 U 的变化，小于 BTC 一手（0.001≈80U），所以多数 4H 节点模型调了仓、账户不需要下单。纸面账户每次都按模型调仓。</div>
+    </div>
+
     <div class="card" id="orders-card" hidden>
       <h2>订单全过程</h2>
       <div class="tiles" id="order-stats"></div>
@@ -835,7 +841,7 @@ const TAB_OF = { 'status-card': 'overview', 'kpi-card': 'overview', 'track-card'
   'livechart-card': 'live', 'wallet-card': 'live', 'attrib-card': 'live', 'runtime-card': 'live',
   'tiles': 'model', 'nav-card': 'model', 'perf-card': 'model', 'intraday-card': 'model', 'pos-card': 'model', 'legs-card': 'model', 'vol-card': 'model',
   'dhist-card': 'model', 'h4-card': 'model', 'histpos-card': 'model', 'monthly-card': 'model',
-  'cost-card': 'exec', 'orders-card': 'exec', 'risk-card': 'risk' };
+  'decisions-card': 'exec', 'cost-card': 'exec', 'orders-card': 'exec', 'risk-card': 'risk' };
 let TAB = 'overview';
 try { TAB = localStorage.getItem('v6_tab') || 'overview'; } catch (e) {}
 function applyTab() {
@@ -886,9 +892,10 @@ function drawStatus() {
   $('#kpi-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
 }
 function drawTimeline() {
-  const T = FEED?.timeline; $('#timeline-card').hidden = !T; if (!T) return;
-  const st = { done: ['g', '已执行'], pending: ['', '待执行'], no_trade: ['', '无交易'], before_live: ['', '上线前'] };
-  $('#timeline').innerHTML = '<tr><th>时间（北京）</th><th>事件</th><th>状态</th><th>成交</th></tr>' + T.map(e => `<tr><td>${bj(e.t).slice(5)}</td><td>${esc(e.label)}</td><td><span class="badge ${(st[e.state] || ['', e.state])[0]}">${(st[e.state] || ['', e.state])[1]}</span></td><td>${(e.fills || []).map(f => `${f.symbol.replace('USDC', '')} ${f.side === 'BUY' ? '买' : '卖'} ${f.qty}@${f.price}`).join('，') || '—'}</td></tr>`).join('');
+  const T = FEED?.timeline; $('#timeline-card').hidden = !T; $('#decisions-card').hidden = !T; if (!T) return;
+  const st = { done: ['g', '已下单'], pending: ['', '待执行'], no_trade: ['', '无需下单'], before_live: ['', '上线前'] };
+  const html = '<tr><th>时间（北京）</th><th>事件</th><th>状态</th><th>成交</th><th>说明</th></tr>' + T.map(e => `<tr><td>${bj(e.t).slice(5)}</td><td>${esc(e.label)}</td><td><span class="badge ${(st[e.state] || ['', e.state])[0]}">${(st[e.state] || ['', e.state])[1]}</span></td><td>${(e.fills || []).map(f => `${f.symbol.replace('USDC', '')} ${f.side === 'BUY' ? '买' : '卖'} ${f.qty}@${f.price}`).join('，') || '—'}</td><td style="min-width:220px;white-space:normal">${esc(e.note || '')}</td></tr>`).join('');
+  $('#timeline').innerHTML = html; $('#decisions').innerHTML = html;
 }
 function drawRisk() {
   const R = FEED?.risk, S = FEED?.status, W = FEED?.live_wallet; $('#risk-card').hidden = !R; if (!R) return;
@@ -931,7 +938,7 @@ function drawOrders() {
     .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   const stt = { filled: ['g', '已成交'], open: ['y', '进行中'], canceled: ['', '已撤'], rejected: ['r', '拒单'] };
   $('#orders-tab').innerHTML = '<tr><th>下单（北京）</th><th>合约</th><th>方向</th><th>数量</th><th>类型</th><th>腿</th><th>状态</th><th>改价</th><th>用时</th><th>成交均价</th><th>方式</th></tr>' +
-    (O.recent || []).map(o => `<tr><td>${bj(o.t_submit).slice(5)}</td><td>${o.symbol}</td><td>${o.side === 'BUY' ? '买' : '卖'}</td><td>${o.qty}</td><td>${{ LIMIT_GTX: '挂单', MARKET: '市价', STOP_LIMIT: '止损' }[o.type] || o.type}</td><td>${esc(o.leg || '—')}</td><td><span class="badge ${(stt[o.status] || [''])[0]}">${(stt[o.status] || ['', o.status])[1]}${o.timeout ? '·转市价' : ''}</span></td><td>${o.requotes}</td><td>${o.secs_to_fill == null ? '—' : o.secs_to_fill + 's'}</td><td>${o.avg_px ?? '—'}</td><td>${o.liquidity === 'MAKER' ? '挂单' : o.liquidity === 'TAKER' ? '吃单' : '—'}</td></tr>`).join('');
+    (O.recent || []).map(o => `<tr><td>${bj(o.t_submit).slice(5)}</td><td>${o.symbol}</td><td>${o.side === 'BUY' ? '买' : '卖'}</td><td>${o.qty}</td><td>${{ LIMIT_GTX: '挂单', MARKET: '市价', STOP_LIMIT: '止损' }[o.type] || o.type}</td><td>${o.leg === 'OTHER' ? '各腿合计' : esc(o.leg || '—')}</td><td><span class="badge ${(stt[o.status] || [''])[0]}">${(stt[o.status] || ['', o.status])[1]}${o.timeout ? '·转市价' : ''}</span></td><td>${o.requotes ?? '—'}</td><td>${o.secs_to_fill == null ? '—' : o.secs_to_fill + 's'}</td><td>${o.avg_px ?? '—'}</td><td>${o.liquidity === 'MAKER' ? '挂单' : o.liquidity === 'TAKER' ? '吃单' : '—'}</td></tr>`).join('');
 }
 let PERF_SRC = 'backtest';
 function drawPerf() {
