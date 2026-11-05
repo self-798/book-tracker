@@ -217,7 +217,9 @@ const FEED_MAX_AGE = { A: 180, B: 900 };
 async function openEnvelope(env, pw) {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
   const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(env.salt), iterations: env.iter }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(env.iv) }, key, b64(env.ct));
+  let pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(env.iv) }, key, b64(env.ct));
+  // The real-time feed is gzip-compressed before encryption (env.z) to keep it small on slow links.
+  if (env.z === 'gzip') pt = await new Response(new Blob([pt]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
   return JSON.parse(new TextDecoder().decode(pt));
 }
 async function decrypt(pw, fresh = false) {
@@ -229,7 +231,7 @@ async function decrypt(pw, fresh = false) {
   return openEnvelope(ENC, pw);
 }
 async function feedFrom(url, pw) {
-  const response = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+  const response = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(30000) });
   if (!response.ok) throw new Error('HTTP ' + response.status);
   const feed = await openEnvelope(await response.json(), pw);
   if (feed.feed !== 'v6_live_feed') throw new Error('not a feed');
@@ -246,7 +248,7 @@ async function loadFeed(pw) {
       const feed = await feedFrom(url, pw), age = (Date.now() - Date.parse(feed.generated_at_utc)) / 1000;
       if (!Number.isFinite(age) || age > FEED_MAX_AGE[name]) { tried.push(`${name} 过期 ${Math.round(age / 60)} 分钟`); if (!FEED || name === 'B') { FEED = FEED || feed; } continue; }
       FEED = feed; FEED_CHANNEL = name; FEED_TRIED = tried.join('，'); return;
-    } catch (e) { tried.push(`${name} 不可用`); }
+    } catch (e) { tried.push(`${name} 不可用（${e?.name === 'TimeoutError' ? '超时 30 秒' : e?.name === 'OperationError' ? '解密失败' : (e?.message || e?.name || '网络错误')}）`); }
   }
   FEED_CHANNEL = null; FEED_TRIED = tried.join('，');
 }
