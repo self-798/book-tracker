@@ -46,6 +46,10 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .seg button { background: transparent; color: var(--text-2); border: 0; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
 @media (max-width: 480px) { .seg button { padding: 6px 8px; font-size: 12px; } }
 .seg button.on { background: var(--accent); color: #fff; }
+.tctl { margin-top: 8px; gap: 8px; flex-wrap: wrap; }
+.tdates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--text-2); }
+.tdates input { font: inherit; font-size: 13px; color: var(--text); background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; max-width: 100%; color-scheme: light dark; }
+.lnk { background: transparent; border: 0; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; padding: 2px 4px; }
 .legend { display: flex; gap: 16px; font-size: 13px; color: var(--text-2); flex-wrap: wrap; }
 .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
 .chart { position: relative; height: 320px; }
@@ -117,6 +121,17 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <h2 style="margin:0">跟踪以来（分钟级）</h2>
         <div class="seg" id="trange">
           <button data-t="1d">1 天</button><button data-t="1w" class="on">1 周</button><button data-t="1m">1 个月</button><button data-t="all">纸面以来</button>
+        </div>
+      </div>
+      <div class="row tctl">
+        <div class="seg" id="tstep" aria-label="采样间隔">
+          <button data-s="0" class="on">原始</button><button data-s="300">5 分钟</button><button data-s="3600">1 小时</button><button data-s="14400">4 小时</button><button data-s="86400">1 天</button>
+        </div>
+        <div class="tdates">
+          <label>起 <input type="datetime-local" id="tfrom" step="60"></label>
+          <label>止 <input type="datetime-local" id="tto" step="60"></label>
+          <span class="sub">UTC</span>
+          <button id="treset" class="lnk" type="button">重置</button>
         </div>
       </div>
       <div class="status" id="feed-status" role="status"></div>
@@ -300,13 +315,24 @@ function render() {
   ];
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
   drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
-  drawTrack($('#trange button.on')?.dataset.t || '1w'); drawFeedStatus();
+  drawTrack(); drawFeedStatus();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
   });
   document.querySelectorAll('#trange button').forEach(b => b.onclick = () => {
-    document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x === b)); drawTrack(b.dataset.t);
+    document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x === b));
+    TRACK.range = b.dataset.t; TRACK.from = TRACK.to = null; drawTrack();
   });
+  document.querySelectorAll('#tstep button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#tstep button').forEach(x => x.classList.toggle('on', x === b));
+    TRACK.step = +b.dataset.s; drawTrack();
+  });
+  const onDate = () => {               // a typed start/end turns the window into a custom one
+    TRACK.from = fromLocalUTC($('#tfrom').value); TRACK.to = fromLocalUTC($('#tto').value);
+    TRACK.range = null; document.querySelectorAll('#trange button').forEach(x => x.classList.remove('on')); drawTrack();
+  };
+  $('#tfrom').onchange = onDate; $('#tto').onchange = onDate;
+  $('#treset').onclick = () => { TRACK.step = 0; document.querySelectorAll('#tstep button').forEach(x => x.classList.toggle('on', x.dataset.s === '0')); $('#trange button[data-t="1w"]').click(); };
   $('#navnote').textContent = DATA.paper_seeded_until ? `纸面跟踪 ${DATA.paper_start} 到 ${DATA.paper_seeded_until} 的日收益是网站建立时（2026-11-04）补记的，之后按日首次记录。此曲线为模型收益，未代表模拟撮合或实盘账户收益。` : '此曲线为模型收益，未代表模拟撮合或实盘账户收益。';
 }
 
@@ -448,7 +474,18 @@ function dailyEquity() {             // same convention as drawNav('all'): first
   N.forEach((x, i) => { if (i > 0) e *= 1 + x[1]; out.push([Date.parse(x[0] + 'T00:00:00Z') + 864e5, e, x[0]]); });
   return out;
 }
-function drawTrack(range) {
+// Tracking chart view state: preset range or custom [from, to] (ms, UTC), and sampling step in seconds (0 = every point).
+const TRACK = { range: '1w', from: null, to: null, step: 0 };
+const fromLocalUTC = v => { if (!v) return null; const t = Date.parse(v + (v.length === 16 ? ':00' : '') + 'Z'); return Number.isFinite(t) ? t : null; };
+const toLocalUTC = t => new Date(t).toISOString().slice(0, 16);
+// Keep the last observation of each UTC bucket (bucket close), so a 4 h sample is the value at the end of each 4 h block.
+function sample(a, step) {
+  if (!step || a.length < 2) return a;
+  const out = [], ms = step * 1000; let key = null;
+  for (const x of a) { const k = Math.floor((x[0] - 1) / ms); if (k === key) out[out.length - 1] = x; else { out.push(x); key = k; } }
+  return out;
+}
+function drawTrack() {
   const E = dailyEquity(), p0 = Date.parse(DATA.paper_start + 'T00:00:00Z');
   const baseRow = [...E].reverse().find(x => x[0] <= p0) || E[0], base = baseRow[1];
   let pts = E.filter(x => x[0] >= p0).map(x => [x[0], x[1] / base, 'd']);
@@ -466,9 +503,17 @@ function drawTrack(range) {
   };
   const live = rebase(FEED?.live_curve?.points);
   const rounded = rebase(FEED?.paper_curve?.points);
-  const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, '1m': now - 30 * 864e5, all: baseRow[0] }[range];
-  const inWin = a => { const k = a.findIndex(x => x[0] >= from); return k < 0 ? a.slice(-1) : a.slice(Math.max(0, k - 1)); };
-  const P = inWin(pts), L = inWin(live), R = inWin(rounded);
+  const now = Date.now();
+  const preset = TRACK.range && { '1d': now - 864e5, '1w': now - 7 * 864e5, '1m': now - 30 * 864e5, all: baseRow[0] }[TRACK.range];
+  const from = Math.max(baseRow[0], TRACK.range ? preset : (TRACK.from ?? baseRow[0]));
+  const to = TRACK.range ? Infinity : (TRACK.to ?? Infinity);
+  // Show the effective window in the date inputs (without overwriting a field the user is editing).
+  const showIn = (el, t) => { if (document.activeElement !== el) el.value = Number.isFinite(t) ? toLocalUTC(t) : ''; };
+  showIn($('#tfrom'), from); showIn($('#tto'), to);           // empty end = up to now (live)
+  $('#tfrom').min = $('#tto').min = toLocalUTC(baseRow[0]); $('#tfrom').max = $('#tto').max = toLocalUTC(now);
+  // The point just before the window anchors the first value; the window end is inclusive.
+  const inWin = a => { const b = a.filter(x => x[0] <= to); const k = b.findIndex(x => x[0] >= from); return k < 0 ? b.slice(-1) : b.slice(Math.max(0, k - 1)); };
+  const P = sample(inWin(pts), TRACK.step), L = sample(inWin(live), TRACK.step), R = sample(inWin(rounded), TRACK.step);
   const times = [...new Set([...P, ...L, ...R].map(x => x[0]))].sort((a, b) => a - b);
   const at = (a) => { const m = new Map(a.map(x => [x[0], x[1]])); return times.map(t => m.has(t) ? m.get(t) : null); };
   const pv = at(P), lv = at(L), rv = at(R);
@@ -488,7 +533,8 @@ function drawTrack(range) {
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => c.raw == null ? null : `回撤 ${c.raw.toFixed(3)}%` } } },
       scales: { ...base0.scales, y: { ...base0.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
   const nMin = P.filter(x => x[2] === 'm').length;
-  $('#tracknote').textContent = `以纸面开始前一日（${DATA.paper_start} 之前）为 1。完整 UTC 日用按日纸面记录，之后接盘中模型分钟点（本区间 ${nMin} 个，分钟曲线自 2026-11-04 起记录；7 天以前按 5 分钟抽样）。时间为 UTC，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；目前按账户权益相对首次观测计算，尚未剔除出入金，划转资金会显示为涨跌。`;
+  const stepTxt = { 0: '原始点', 300: '每 5 分钟取末值', 3600: '每 1 小时取末值', 14400: '每 4 小时取末值', 86400: '每 UTC 日取末值' }[TRACK.step] || '';
+  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。完整 UTC 日用按日纸面记录，之后接盘中模型分钟点（本区间 ${nMin} 个，分钟曲线自 2026-11-04 起记录；7 天以前按 5 分钟抽样，比 5 分钟更细的采样只对近 7 天有效）。时间为 UTC，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；目前按账户权益相对首次观测计算，尚未剔除出入金，划转资金会显示为涨跌。`;
 }
 function drawFills() {
   const table = $('#runtime-fills'); table.replaceChildren();
