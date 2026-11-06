@@ -204,11 +204,11 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <div class="seg" id="lrange"><button data-l="1d">1 天</button><button data-l="1w">1 周</button><button data-l="all" class="on">上线以来</button></div>
       </div>
       <div class="sub" id="livechart-meta"></div>
-      <div class="sub" style="margin:10px 0 4px">实盘净值（按当时本金记为 1，已剔除出入金）</div>
+      <div class="sub" style="margin:10px 0 4px">实盘净值（1 + 累计盈亏 ÷ 当前本金，已剔除出入金）</div>
       <div class="chart"><canvas id="livenav"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">累计盈亏（U，上线以来）</div>
       <div class="chart small"><canvas id="livepnl"></canvas></div>
-      <div class="note">每 5 分钟取一次币安账户：盈亏 = 已实现 + 手续费 + 资金费 + 未实现，不含充值/划转。净值按当时的下单基数折算；与纸面模型可比的口径见"跟踪以来"图中的实盘线。时间为北京时间。</div>
+      <div class="note">每 5 分钟取一次币安账户：盈亏 = 已实现 + 手续费 + 资金费 + 未实现，不含充值/划转。净值 = 1 + 累计盈亏 ÷ 当前本金；与纸面模型可比的口径（÷ 当前下单基数）见"跟踪以来"图中的实盘线。时间为北京时间。</div>
     </div>
 
     <div class="card" id="nav-card">
@@ -244,7 +244,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         </div>
       </div>
       <div class="status" id="feed-status" role="status"></div>
-      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘（盈亏 ÷ 当时的下单基数，已剔除出入金）</span></div>
+      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘（累计盈亏 ÷ 当前下单基数，已剔除出入金）</span></div>
       <div class="chart"><canvas id="track"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">回撤（相对所选区间内高点）</div>
       <div class="chart small"><canvas id="trackdd"></canvas></div>
@@ -698,7 +698,7 @@ function drawTrack() {
   const nMin = P.filter(x => x[2] === 'm').length;
   const stepTxt = { 0: '原始点', 300: '每 5 分钟取末值', 3600: '每 1 小时取末值', 14400: '每 4 小时取末值', 86400: '每交易日（北京 08:00）取末值' }[TRACK.step] || '';
   const bfTxt = Number.isFinite(bfUntil) ? `${utcLabel(bfUntil)} 之前为 5 分钟回补估算：日初持仓 × 5 分钟收盘价，日内残差线性摊到当日，使每日收盘严格等于记录的纸面日收益；未重放 FADE、T3/T4 突破与 4H CTA 的日内变化。之后为盘中模型逐分钟重放。` : '';
-  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为北京时间，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；实盘线 = 1 + 累计盈亏 ÷ 当时的下单基数（已剔除出入金），与纸面收益可比。`;
+  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为北京时间，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；实盘线 = 1 + 累计盈亏 ÷ 当前下单基数（已剔除出入金），与纸面收益可比。`;
 }
 function drawFills() {
   const table = $('#runtime-fills'); table.replaceChildren();
@@ -818,10 +818,9 @@ function drawLiveChart() {
   if (Number.isFinite(t0) && t0 < pts[0][0]) pts.unshift([t0, 0, pts[0][2] - pts[0][1]]);
   const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, all: -Infinity }[LRANGE];
   const P = pts.filter(p => p[0] >= from); if (!P.length) P.push(pts[pts.length - 1]);
-  const capAt = t => (SZ().history || []).reduce((c, h) => Date.parse(h.from) <= t ? h.capital : c, (SZ().history || [])[0]?.capital || SZ().capital);
-  let nv = 1, pv = 0; const labels = P.map(p => utcLabel(p[0])), nav = P.map(p => { nv += (p[1] - pv) / capAt(p[0]); pv = p[1]; return nv; }), pnl = P.map(p => p[1]);
+  const cap = SZ().capital, labels = P.map(p => utcLabel(p[0])), nav = P.map(p => 1 + p[1] / cap), pnl = P.map(p => p[1]);
   const last = pts[pts.length - 1]; let pk = -Infinity, mdd = 0; pts.forEach(p => { pk = Math.max(pk, p[1]); mdd = Math.min(mdd, p[1] - pk); });
-  $('#livechart-meta').textContent = `上线 ${bj(W?.live_since_utc)} · 最新 ${utcLabel(last[0])} · 累计 ${(last[1] >= 0 ? '+' : '') + last[1].toFixed(2)}U（${pct(nv - 1, 2)}）· 最大回撤 ${mdd.toFixed(2)}U · 权益 ${last[2].toFixed(2)}U`;
+  $('#livechart-meta').textContent = `上线 ${bj(W?.live_since_utc)} · 最新 ${utcLabel(last[0])} · 累计 ${(last[1] >= 0 ? '+' : '') + last[1].toFixed(2)}U（${pct(last[1] / cap, 2)}）· 最大回撤 ${mdd.toFixed(2)}U · 权益 ${last[2].toFixed(2)}U`;
   const grid = css('--grid'), tx = css('--text-2');
   const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false } },
     scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
