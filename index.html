@@ -149,13 +149,13 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <h2>实盘对纸面：偏差与归因</h2>
       <div class="sub" id="attrib-score"></div>
       <div class="scroll"><table id="attrib-tab"></table></div>
-      <div class="note">每天只比较同一时间窗口（当天第一条到最后一条归因记录，上线当天从上线后开始）。差额 = 实盘 − 纸面 = 模型自身（理想仓位 − 纸面：模型成本假设、VWAP 成交时点、模型资金费）+ 取整（取整目标 − 理想仓位）+ 时点（实际持仓 − 取整目标：挂单等待/改价期间）+ 执行成本（−滑点 − 手续费）+ 资金费（实际）+ 残差。理想仓位 = 模型权重 × 1500 ÷ 价格。单位 U。偏差分数需要至少 5 个完整交易日。</div>
+      <div class="note">每天只比较同一时间窗口（当天第一条到最后一条归因记录，上线当天从上线后开始）。差额 = 实盘 − 纸面 = 模型自身（理想仓位 − 纸面：模型成本假设、VWAP 成交时点、模型资金费）+ 取整（取整目标 − 理想仓位）+ 时点（实际持仓 − 取整目标：挂单等待/改价期间）+ 执行成本（−滑点 − 手续费）+ 资金费（实际）+ 残差。理想仓位 = 模型权重 × 下单基数 ÷ 价格。单位 U。偏差分数需要至少 5 个完整交易日。</div>
     </div>
 
     <div class="card" id="decisions-card" hidden>
       <h2>今日调仓决策（交易日从北京 08:00 起）</h2>
       <div class="scroll"><table id="decisions"></table></div>
-      <div class="note">账户只交易所有腿合计、按最小下单量取整后的净目标。单腿（例如 CTA 4H）在 1500 名义下通常只有几 U 的变化，小于 BTC 一手（0.001≈80U），所以多数 4H 节点模型调了仓、账户不需要下单。纸面账户每次都按模型调仓。</div>
+      <div class="note">账户只交易所有腿合计、按最小下单量取整后的净目标。单腿（例如 CTA 4H）的变化通常很小，经常不到 BTC 一手（0.001），所以多数 4H 节点模型调了仓、账户不需要下单。纸面账户每次都按模型调仓。</div>
     </div>
 
     <div class="card" id="orders-card" hidden>
@@ -195,7 +195,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <div class="scroll"><table id="perf-heat" class="heat"></table></div>
       </div>
       <div id="perf-short"><div class="scroll" style="max-height:320px;overflow-y:auto"><table id="perf-daily"></table></div></div>
-      <div class="note">指标按日收益计算（年化 ×365）：夏普 = 均值 ÷ 标准差 × √365；Sortino 用下行波动；Calmar = 年化 ÷ |最大回撤|；胜率 = 盈利天数占比；盈亏比 = 平均盈利日 ÷ 平均亏损日。样本少于 30 天只列每日收益。实盘日收益 = 当日盈亏 ÷ 1500（与纸面同口径）。</div>
+      <div class="note">指标按日收益计算（年化 ×365）：夏普 = 均值 ÷ 标准差 × √365；Sortino 用下行波动；Calmar = 年化 ÷ |最大回撤|；胜率 = 盈利天数占比；盈亏比 = 平均盈利日 ÷ 平均亏损日。样本少于 30 天只列每日收益。实盘日收益 = 当日盈亏 ÷ 当时的下单基数（与纸面同口径）。</div>
     </div>
 
     <div class="card" id="livechart-card" hidden>
@@ -204,11 +204,11 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <div class="seg" id="lrange"><button data-l="1d">1 天</button><button data-l="1w">1 周</button><button data-l="all" class="on">上线以来</button></div>
       </div>
       <div class="sub" id="livechart-meta"></div>
-      <div class="sub" style="margin:10px 0 4px">实盘净值（本金 300U 记为 1，已剔除出入金）</div>
+      <div class="sub" style="margin:10px 0 4px">实盘净值（按当时本金记为 1，已剔除出入金）</div>
       <div class="chart"><canvas id="livenav"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">累计盈亏（U，上线以来）</div>
       <div class="chart small"><canvas id="livepnl"></canvas></div>
-      <div class="note">每 5 分钟取一次币安账户：盈亏 = 已实现 + 手续费 + 资金费 + 未实现，不含充值/划转。净值 = 1 + 累计盈亏 ÷ 300；与纸面模型可比的口径（÷ 1500）见"跟踪以来"图中的实盘线。时间为北京时间。</div>
+      <div class="note">每 5 分钟取一次币安账户：盈亏 = 已实现 + 手续费 + 资金费 + 未实现，不含充值/划转。净值按当时的下单基数折算；与纸面模型可比的口径见"跟踪以来"图中的实盘线。时间为北京时间。</div>
     </div>
 
     <div class="card" id="nav-card">
@@ -244,7 +244,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         </div>
       </div>
       <div class="status" id="feed-status" role="status"></div>
-      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘（上线以来盈亏 ÷ 1500，已剔除出入金）</span></div>
+      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘（盈亏 ÷ 当时的下单基数，已剔除出入金）</span></div>
       <div class="chart"><canvas id="track"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">回撤（相对所选区间内高点）</div>
       <div class="chart small"><canvas id="trackdd"></canvas></div>
@@ -278,7 +278,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="sub" id="wallet-meta"></div>
       <div class="tiles" id="wallet-tiles"></div>
       <div class="scroll"><table id="wallet-pos"></table></div>
-      <div class="note">盈亏 = 上线以来已实现盈亏 + 手续费 + 资金费 + 当前未实现盈亏，已剔除充值/划转；收益率分母为下单基数 1500 时与纸面模型收益可比，分母为本金 300 时为账户实际收益率。今日从北京 08:00（UTC 0 点）起算。</div>
+      <div class="note">盈亏 = 上线以来已实现盈亏 + 手续费 + 资金费 + 当前未实现盈亏，已剔除充值/划转；收益率分母为下单基数时与纸面模型收益可比，分母为本金时为账户实际收益率。今日从北京 08:00（UTC 0 点）起算。</div>
     </div>
 
     <div class="card" id="cost-card" hidden>
@@ -698,7 +698,7 @@ function drawTrack() {
   const nMin = P.filter(x => x[2] === 'm').length;
   const stepTxt = { 0: '原始点', 300: '每 5 分钟取末值', 3600: '每 1 小时取末值', 14400: '每 4 小时取末值', 86400: '每交易日（北京 08:00）取末值' }[TRACK.step] || '';
   const bfTxt = Number.isFinite(bfUntil) ? `${utcLabel(bfUntil)} 之前为 5 分钟回补估算：日初持仓 × 5 分钟收盘价，日内残差线性摊到当日，使每日收盘严格等于记录的纸面日收益；未重放 FADE、T3/T4 突破与 4H CTA 的日内变化。之后为盘中模型逐分钟重放。` : '';
-  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为北京时间，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；实盘线 = 1 + 上线以来盈亏 ÷ 下单基数 1500（已剔除出入金），与纸面收益可比。`;
+  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为北京时间，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；实盘线 = 1 + 累计盈亏 ÷ 当时的下单基数（已剔除出入金），与纸面收益可比。`;
 }
 function drawFills() {
   const table = $('#runtime-fills'); table.replaceChildren();
@@ -787,7 +787,7 @@ function drawWallet() {
   const tiles = [['钱包余额', W.wallet_balance.toFixed(2) + 'U', `可用 ${W.available.toFixed(2)}U`],
     ['账户权益', W.equity.toFixed(2) + 'U', `未实现 ${u(W.unrealized_pnl)}`],
     ['今日盈亏', u(W.pnl_today), `北京 08:00 起`],
-    ['上线以来盈亏', u(W.pnl_since_live), `÷1500 ${pct(W.pnl_since_live / 1500, 3)} · ÷300 ${pct(W.pnl_since_live / 300, 2)}`],
+    ['上线以来盈亏', u(W.pnl_since_live), `÷${SZ().base} ${pct(W.pnl_since_live / SZ().base, 3)} · ÷${SZ().capital} ${pct(W.pnl_since_live / SZ().capital, 2)}`],
     ['手续费 / 资金费', `${u(W.fees_since_live, 3)} / ${u(W.funding_since_live, 3)}`, '上线以来']];
   $('#wallet-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   $('#wallet-pos').innerHTML = `<tr><th>合约</th><th>数量</th><th>方向</th><th>开仓均价</th><th>标记价</th><th>名义（U）</th><th>未实现（U）</th><th>强平价</th></tr>` +
@@ -818,9 +818,10 @@ function drawLiveChart() {
   if (Number.isFinite(t0) && t0 < pts[0][0]) pts.unshift([t0, 0, pts[0][2] - pts[0][1]]);
   const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, all: -Infinity }[LRANGE];
   const P = pts.filter(p => p[0] >= from); if (!P.length) P.push(pts[pts.length - 1]);
-  const cap = 300, labels = P.map(p => utcLabel(p[0])), nav = P.map(p => 1 + p[1] / cap), pnl = P.map(p => p[1]);
+  const capAt = t => (SZ().history || []).reduce((c, h) => h.from <= t ? h.capital : c, (SZ().history || [])[0]?.capital || SZ().capital);
+  let nv = 1, pv = 0; const labels = P.map(p => utcLabel(p[0])), nav = P.map(p => { nv += (p[1] - pv) / capAt(p[0]); pv = p[1]; return nv; }), pnl = P.map(p => p[1]);
   const last = pts[pts.length - 1]; let pk = -Infinity, mdd = 0; pts.forEach(p => { pk = Math.max(pk, p[1]); mdd = Math.min(mdd, p[1] - pk); });
-  $('#livechart-meta').textContent = `上线 ${bj(W?.live_since_utc)} · 最新 ${utcLabel(last[0])} · 累计 ${(last[1] >= 0 ? '+' : '') + last[1].toFixed(2)}U（${pct(last[1] / cap, 2)}）· 最大回撤 ${mdd.toFixed(2)}U · 权益 ${last[2].toFixed(2)}U`;
+  $('#livechart-meta').textContent = `上线 ${bj(W?.live_since_utc)} · 最新 ${utcLabel(last[0])} · 累计 ${(last[1] >= 0 ? '+' : '') + last[1].toFixed(2)}U（${pct(nv - 1, 2)}）· 最大回撤 ${mdd.toFixed(2)}U · 权益 ${last[2].toFixed(2)}U`;
   const grid = css('--grid'), tx = css('--text-2');
   const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false } },
     scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
@@ -886,11 +887,12 @@ function drawStatus() {
   $('#lights').innerHTML = L.map(([k, c, v, d], i) => `<button class="light" data-i="${i}" title="${esc(d)}"><span class="dot ${c}"></span><span><div class="k">${k}</div><div class="v">${esc(v)}</div></span></button>`).join('');
   document.querySelectorAll('#lights .light').forEach(b => b.onclick = () => { $('#light-detail').textContent = L[+b.dataset.i][0] + '：' + L[+b.dataset.i][3]; });
   const W = FEED?.live_wallet, X = FEED?.exec_cost?.total;
-  const tiles = [['今日盈亏', uu(W?.pnl_today), '北京 08:00 起'], ['上线以来', uu(W?.pnl_since_live), W ? `÷300 ${pct(W.pnl_since_live / 300, 2)} · ÷1500 ${pct(W.pnl_since_live / 1500, 3)}` : ''],
+  const tiles = [['今日盈亏', uu(W?.pnl_today), '北京 08:00 起'], ['上线以来', uu(W?.pnl_since_live), W ? `÷${SZ().capital} ${pct(W.pnl_since_live / SZ().capital, 2)} · ÷${SZ().base} ${pct(W.pnl_since_live / SZ().base, 3)}` : ''],
     ['账户权益', W ? W.equity.toFixed(2) + 'U' : '—', W ? `钱包 ${W.wallet_balance.toFixed(2)}U` : ''], ['总敞口', R ? R.gross.toFixed(0) + 'U' : '—', R ? `本金的 ${R.gross_x_capital.toFixed(2)} 倍 · 净 ${R.net.toFixed(0)}U` : ''],
     ['执行成本', X ? (X.total_bp >= 0 ? '+' : '') + X.total_bp.toFixed(2) + 'bp' : '—', X ? `模型假设 ${X.model_bp.toFixed(0)}bp · ${X.fills} 笔` : '']];
   $('#kpi-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
 }
+const SZ = () => FEED?.sizing || { capital: 300, base: 1500, cap_symbol: 600, cap_total: 1200, daily_stop: 30 };
 function drawTimeline() {
   const T = FEED?.timeline; $('#timeline-card').hidden = !T; $('#decisions-card').hidden = !T; if (!T) return;
   const st = { done: ['g', '已下单'], pending: ['', '待执行'], no_trade: ['', '无需下单'], before_live: ['', '上线前'] };
@@ -900,13 +902,13 @@ function drawTimeline() {
 function drawRisk() {
   const R = FEED?.risk, S = FEED?.status, W = FEED?.live_wallet; $('#risk-card').hidden = !R; if (!R) return;
   const barc = (v, y, r) => `<div class="bar"><i class="${v >= r ? 'r' : v >= y ? 'y' : ''}" style="width:${Math.min(100, Math.max(0, v * 100)).toFixed(1)}%"></i></div>`;
-  const rem = R.stop_remaining, stop = R.daily_loss_stop || 30, used = R.daily_loss == null ? 0 : Math.max(0, R.daily_loss) / stop;
+  const rem = R.stop_remaining, stop = R.daily_loss_stop || SZ().daily_stop, used = R.daily_loss == null ? 0 : Math.max(0, R.daily_loss) / stop;
   $('#risk-tiles').innerHTML = [
-    ['总敞口', R.gross.toFixed(0) + 'U', `本金 ${R.gross_x_capital.toFixed(2)} 倍 · 上限 1200U` + barc(R.cap_total_use, .7, .9)],
+    ['总敞口', R.gross.toFixed(0) + 'U', `本金 ${R.gross_x_capital.toFixed(2)} 倍 · 上限 ${SZ().cap_total}U` + barc(R.cap_total_use, .7, .9)],
     ['净敞口', (R.net >= 0 ? '+' : '') + R.net.toFixed(0) + 'U', `本金 ${R.net_x_capital.toFixed(2)} 倍`],
-    ['单币最大', (R.cap_symbol_use * 600).toFixed(0) + 'U', '上限 600U' + barc(R.cap_symbol_use, .7, .9)],
+    ['单币最大', (R.cap_symbol_use * SZ().cap_symbol).toFixed(0) + 'U', `上限 ${SZ().cap_symbol}U` + barc(R.cap_symbol_use, .7, .9)],
     ['保证金占用', pp(R.margin_use, 1), R.margin?.initial != null ? `初始 ${R.margin.initial.toFixed(1)}U · 维持 ${R.margin.maint.toFixed(1)}U` : '5 分钟内更新'],
-    ['止损剩余', rem == null ? '—' : rem.toFixed(1) + 'U', `今日亏损 ${R.daily_loss == null ? '—' : R.daily_loss.toFixed(2)}U / ${stop}U` + barc(used, 20 / stop, 1)]]
+    ['止损剩余', rem == null ? '—' : rem.toFixed(1) + 'U', `今日亏损 ${R.daily_loss == null ? '—' : R.daily_loss.toFixed(2)}U / ${stop}U` + barc(used, 2 / 3, 1)]]
     .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   $('#risk-kv').innerHTML = [['杠杆设置', Object.entries(R.leverage || {}).map(([k, v]) => `${k.replace('USDC', '')} ${v}x`).join(' · ') || '—'],
     ['钱包余额', W ? W.wallet_balance.toFixed(2) + 'U' : '—'], ['可用余额', W ? W.available.toFixed(2) + 'U' : '—'], ['保证金余额', R.margin?.margin_balance != null ? R.margin.margin_balance.toFixed(2) + 'U' : '—']]
@@ -973,7 +975,7 @@ function drawPerf() {
       const yr = ms.filter(v => v != null).reduce((e, v) => e * (1 + v), 1) - 1;
       return `<tr><td>${y}</td>${ms.map(cell).join('')}<td><b>${(yr * 100).toFixed(1)}%</b></td></tr>`; }).join('');
   } else if (B) {
-    $('#perf-daily').innerHTML = '<tr><th>日期</th><th>日收益</th><th>折合（÷1500 口径，U）</th></tr>' + [...(B.daily || [])].reverse().map(([d, r]) => `<tr><td>${d}</td><td>${pct(r, 3)}</td><td>${uu(r * 1500, 2)}</td></tr>`).join('');
+    $('#perf-daily').innerHTML = '<tr><th>日期</th><th>日收益</th><th>折合（÷' + SZ().base + ' 口径，U）</th></tr>' + [...(B.daily || [])].reverse().map(([d, r]) => `<tr><td>${d}</td><td>${pct(r, 3)}</td><td>${uu(r * SZ().base, 2)}</td></tr>`).join('');
   }
 }
 function drawCost() {
@@ -998,7 +1000,7 @@ function drawDetail() {
   $('#voltab').innerHTML = `<tr><th rowspan="2">腿</th><th colspan="3">模型信号仓位</th><th rowspan="2">波动率系数</th><th colspan="3">控制后仓位</th></tr><tr>${C.map(c => `<th>${c}</th>`).join('')}${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
     legs.map(l => `<tr><td>${l.leg}</td>${C.map(c => `<td>${f(l.raw?.[c])}</td>`).join('')}<td>${l.coef == null ? '—' : '× ' + l.coef.toFixed(3)}</td>${C.map(c => `<td>${f(l.final[c])}</td>`).join('')}</tr>`).join('') +
     `<tr><td><b>合计</b></td><td colspan="3"></td><td></td>${tot.map(v => `<td><b>${f(v)}</b></td>`).join('')}</tr>`;
-  $('#volnote').textContent = '信号仓位是各腿规则直接给出的仓位（单腿满仓为 ±100%）；' + D.vol_control + '。控制后仓位占策略净值，实盘再乘下单基数（1500）取整下单。';
+  $('#volnote').textContent = '信号仓位是各腿规则直接给出的仓位（单腿满仓为 ±100%）；' + D.vol_control + '。控制后仓位占策略净值，实盘再乘下单基数取整下单。';
   const rows = [...D.daily.rows].reverse();
   $('#dhisttab').innerHTML = `<tr><th>交易日（北京 08:00 起）</th>${C.map(c => `<th>${c}</th>`).join('')}<th>总敞口</th><th>模型日收益</th><th>其中 FADE</th></tr>` +
     rows.map(r => `<tr><td>${r[0]}</td>${[1, 2, 3].map(i => `<td>${f(r[i])}</td>`).join('')}<td>${r[4] == null ? '—' : (r[4] * 100).toFixed(1) + '%'}</td><td class="${r[5] > 0 ? 'pos' : r[5] < 0 ? 'neg' : ''}">${r[5] == null ? '当日进行中' : pct(r[5], 3)}</td><td>${r[6] == null ? '—' : pct(r[6], 3)}</td></tr>`).join('');
