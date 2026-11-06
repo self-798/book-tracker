@@ -244,7 +244,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         </div>
       </div>
       <div class="status" id="feed-status" role="status"></div>
-      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘（累计盈亏 ÷ 当前下单基数，已剔除出入金）</span></div>
+      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘（各阶段盈亏 ÷ 当时的下单基数，已剔除出入金）</span></div>
       <div class="chart"><canvas id="track"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">回撤（相对所选区间内高点）</div>
       <div class="chart small"><canvas id="trackdd"></canvas></div>
@@ -678,27 +678,28 @@ function drawTrack() {
   const inWin = a => { const b = a.filter(x => x[0] <= to); const k = b.findIndex(x => x[0] >= from); return k < 0 ? b.slice(-1) : b.slice(Math.max(0, k - 1)); };
   const P = sample(inWin(pts), TRACK.step), L = sample(inWin(live), TRACK.step), R = sample(inWin(rounded), TRACK.step);
   const times = [...new Set([...P, ...L, ...R].map(x => x[0]))].sort((a, b) => a - b);
-  const at = (a) => { const m = new Map(a.map(x => [x[0], x[1]])); return times.map(t => m.has(t) ? m.get(t) : null); };
-  const pv = at(P), lv = at(L), rv = at(R);
-  let peak = -Infinity; const dd = pv.map(v => { if (v == null) return null; peak = Math.max(peak, v); return (v / peak - 1) * 100; });
+  const xy = a => a.map(x => ({ x: x[0], y: x[1] }));
+  const pv = xy(P), lv = xy(L), rv = xy(R);
+  let peak = -Infinity; const dd = P.map(x => { peak = Math.max(peak, x[1]); return { x: x[0], y: (x[1] / peak - 1) * 100 }; });
   $('#live-legend').hidden = !L.length;
   const grid = css('--grid'), tx = css('--text-2');
-  const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false } },
-    scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
+  // Real time axis: 5-minute history and 1-minute recent points keep their true spacing, so slow moves do not look like cliffs.
+  const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'nearest', axis: 'x', intersect: false }, plugins: { legend: { display: false } },
+    scales: { x: { type: 'linear', min: times[0], max: times[times.length - 1], ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0, callback: v => utcLabel(v) }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
+  const ttl = items => items.length ? utcLabel(items[0].parsed.x) : '';
   charts.track && charts.track.destroy(); charts.trackdd && charts.trackdd.destroy();
-  const labels = times.map(utcLabel);
-  charts.track = new Chart($('#track'), { type: 'line', data: { labels, datasets: [
+  charts.track = new Chart($('#track'), { type: 'line', data: { datasets: [
       { label: '纸面模型', data: pv, borderColor: css('--paper'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true },
       { label: '实盘账户权益', data: lv, borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true },
       { label: '模拟账户权益', data: rv, borderColor: css('--nav'), borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4, spanGaps: true }] },
-    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => c.raw == null ? null : `${c.dataset.label} ${c.raw.toFixed(5)}（${pct(c.raw - 1, 3)}）` } } } } });
-  charts.trackdd = new Chart($('#trackdd'), { type: 'line', data: { labels, datasets: [{ label: '回撤', data: dd, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: true, borderWidth: 1.5, pointRadius: 0, spanGaps: true }] },
-    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => c.raw == null ? null : `回撤 ${c.raw.toFixed(3)}%` } } },
+    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { title: ttl, label: c => `${c.dataset.label} ${c.parsed.y.toFixed(5)}（${pct(c.parsed.y - 1, 3)}）` } } } } });
+  charts.trackdd = new Chart($('#trackdd'), { type: 'line', data: { datasets: [{ label: '回撤', data: dd, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: true, borderWidth: 1.5, pointRadius: 0, spanGaps: true }] },
+    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { title: ttl, label: c => `回撤 ${c.parsed.y.toFixed(3)}%` } } },
       scales: { ...base0.scales, y: { ...base0.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
   const nMin = P.filter(x => x[2] === 'm').length;
   const stepTxt = { 0: '原始点', 300: '每 5 分钟取末值', 3600: '每 1 小时取末值', 14400: '每 4 小时取末值', 86400: '每交易日（北京 08:00）取末值' }[TRACK.step] || '';
   const bfTxt = Number.isFinite(bfUntil) ? `${utcLabel(bfUntil)} 之前为 5 分钟回补估算：日初持仓 × 5 分钟收盘价，日内残差线性摊到当日，使每日收盘严格等于记录的纸面日收益；未重放 FADE、T3/T4 突破与 4H CTA 的日内变化。之后为盘中模型逐分钟重放。` : '';
-  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为北京时间，横轴按点排列、非等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；实盘线 = 1 + 累计盈亏 ÷ 当前下单基数（已剔除出入金），与纸面收益可比。`;
+  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为北京时间，横轴按真实时间等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；实盘线的每段盈亏除以当时的下单基数（已剔除出入金），这样才能和纸面收益率比较。`;
 }
 function drawFills() {
   const table = $('#runtime-fills'); table.replaceChildren();
