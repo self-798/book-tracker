@@ -204,11 +204,11 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <div class="seg" id="lrange"><button data-l="1d">1 天</button><button data-l="1w">1 周</button><button data-l="all" class="on">上线以来</button></div>
       </div>
       <div class="sub" id="livechart-meta"></div>
-      <div class="sub" style="margin:10px 0 4px">实盘净值（1 + 累计盈亏 ÷ 当前本金，已剔除出入金）</div>
+      <div class="sub" style="margin:10px 0 4px">单位净值（基金算法：出入金按当时净值申购或赎回份额，净值不受影响）</div>
       <div class="chart"><canvas id="livenav"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">累计盈亏（U，上线以来）</div>
       <div class="chart small"><canvas id="livepnl"></canvas></div>
-      <div class="note">每 5 分钟取一次币安账户：盈亏 = 已实现 + 手续费 + 资金费 + 未实现，不含充值/划转。净值 = 1 + 累计盈亏 ÷ 当前本金；与纸面模型可比的口径（÷ 当前下单基数）见"跟踪以来"图中的实盘线。时间为北京时间。</div>
+      <div class="note">每 5 分钟取一次币安账户：盈亏 = 已实现 + 手续费 + 资金费 + 未实现，不含充值/划转。单位净值 = 权益 ÷ 份额，出入金按当时净值申购或赎回；与纸面模型比较看见"跟踪以来"图中的实盘线。时间为北京时间。</div>
     </div>
 
     <div class="card" id="nav-card">
@@ -788,7 +788,7 @@ function drawWallet() {
   const tiles = [['钱包余额', W.wallet_balance.toFixed(2) + 'U', `可用 ${W.available.toFixed(2)}U`],
     ['账户权益', W.equity.toFixed(2) + 'U', `未实现 ${u(W.unrealized_pnl)}`],
     ['今日盈亏', u(W.pnl_today), `北京 08:00 起`],
-    ['上线以来盈亏', u(W.pnl_since_live), `÷${SZ().base} ${pct(W.pnl_since_live / SZ().base, 3)} · ÷${SZ().capital} ${pct(W.pnl_since_live / SZ().capital, 2)}`],
+    ['上线以来盈亏', u(W.pnl_since_live), fundTxt()],
     ['手续费 / 资金费', `${u(W.fees_since_live, 3)} / ${u(W.funding_since_live, 3)}`, '上线以来']];
   $('#wallet-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   $('#wallet-pos').innerHTML = `<tr><th>合约</th><th>数量</th><th>方向</th><th>开仓均价</th><th>标记价</th><th>名义（U）</th><th>未实现（U）</th><th>强平价</th></tr>` +
@@ -813,15 +813,15 @@ function applyView() {
 let LRANGE = 'all';
 function drawLiveChart() {
   const C = FEED?.live_curve, W = FEED?.live_wallet;
-  const pts = (C?.cash_flow_adjusted ? C.points : []).filter(p => p.length >= 4).map(p => [Date.parse(p[0]), +p[3], +p[2]]).filter(p => Number.isFinite(p[0]));
+  const pts = (C?.cash_flow_adjusted ? C.points : []).filter(p => p.length >= 4).map(p => [Date.parse(p[0]), +p[3], +p[2], +(p[5] ?? 1 + p[3] / SZ().capital)]).filter(p => Number.isFinite(p[0]));
   $('#livechart-card').hidden = !pts.length; if (!pts.length) return;
   const t0 = Date.parse(W?.live_since_utc || '');
-  if (Number.isFinite(t0) && t0 < pts[0][0]) pts.unshift([t0, 0, pts[0][2] - pts[0][1]]);
+  if (Number.isFinite(t0) && t0 < pts[0][0]) pts.unshift([t0, 0, pts[0][2] - pts[0][1], 1]);
   const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, all: -Infinity }[LRANGE];
   const P = pts.filter(p => p[0] >= from); if (!P.length) P.push(pts[pts.length - 1]);
-  const cap = SZ().capital, labels = P.map(p => utcLabel(p[0])), nav = P.map(p => 1 + p[1] / cap), pnl = P.map(p => p[1]);
-  const last = pts[pts.length - 1]; let pk = -Infinity, mdd = 0; pts.forEach(p => { pk = Math.max(pk, p[1]); mdd = Math.min(mdd, p[1] - pk); });
-  $('#livechart-meta').textContent = `上线 ${bj(W?.live_since_utc)} · 最新 ${utcLabel(last[0])} · 累计 ${(last[1] >= 0 ? '+' : '') + last[1].toFixed(2)}U（${pct(last[1] / cap, 2)}）· 最大回撤 ${mdd.toFixed(2)}U · 权益 ${last[2].toFixed(2)}U`;
+  const labels = P.map(p => utcLabel(p[0])), nav = P.map(p => p[3]), pnl = P.map(p => p[1]);
+  const last = pts[pts.length - 1]; let pk = -Infinity, mdd = 0; pts.forEach(p => { pk = Math.max(pk, p[3]); mdd = Math.min(mdd, p[3] / pk - 1); });
+  $('#livechart-meta').textContent = `上线 ${bj(W?.live_since_utc)} · 最新 ${utcLabel(last[0])} · 单位净值 ${last[3].toFixed(4)}（${pct(last[3] - 1, 2)}）· 累计 ${(last[1] >= 0 ? '+' : '') + last[1].toFixed(2)}U · 净值最大回撤 ${pct(mdd, 2)} · 权益 ${last[2].toFixed(2)}U`;
   const grid = css('--grid'), tx = css('--text-2');
   const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false } },
     scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
@@ -887,11 +887,12 @@ function drawStatus() {
   $('#lights').innerHTML = L.map(([k, c, v, d], i) => `<button class="light" data-i="${i}" title="${esc(d)}"><span class="dot ${c}"></span><span><div class="k">${k}</div><div class="v">${esc(v)}</div></span></button>`).join('');
   document.querySelectorAll('#lights .light').forEach(b => b.onclick = () => { $('#light-detail').textContent = L[+b.dataset.i][0] + '：' + L[+b.dataset.i][3]; });
   const W = FEED?.live_wallet, X = FEED?.exec_cost?.total;
-  const tiles = [['今日盈亏', uu(W?.pnl_today), '北京 08:00 起'], ['上线以来', uu(W?.pnl_since_live), W ? `÷${SZ().capital} ${pct(W.pnl_since_live / SZ().capital, 2)} · ÷${SZ().base} ${pct(W.pnl_since_live / SZ().base, 3)}` : ''],
+  const tiles = [['今日盈亏', uu(W?.pnl_today), '北京 08:00 起'], ['上线以来', uu(W?.pnl_since_live), W ? fundTxt() : ''],
     ['账户权益', W ? W.equity.toFixed(2) + 'U' : '—', W ? `钱包 ${W.wallet_balance.toFixed(2)}U` : ''], ['总敞口', R ? R.gross.toFixed(0) + 'U' : '—', R ? `本金的 ${R.gross_x_capital.toFixed(2)} 倍 · 净 ${R.net.toFixed(0)}U` : ''],
     ['执行成本', X ? (X.total_bp >= 0 ? '+' : '') + X.total_bp.toFixed(2) + 'bp' : '—', X ? `模型假设 ${X.model_bp.toFixed(0)}bp · ${X.fills} 笔` : '']];
   $('#kpi-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
 }
+const fundTxt = () => { const p = FEED?.live_curve?.points, n = p?.length ? p[p.length - 1][5] : null; return n == null ? '' : `单位净值 ${n.toFixed(4)}（${pct(n - 1, 2)}）`; };
 const SZ = () => FEED?.sizing || { capital: 300, base: 1500, cap_symbol: 600, cap_total: 1200, daily_stop: 30 };
 function drawTimeline() {
   const T = FEED?.timeline; $('#timeline-card').hidden = !T; $('#decisions-card').hidden = !T; if (!T) return;
