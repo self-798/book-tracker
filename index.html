@@ -818,7 +818,7 @@ function drawLiveChart() {
   if (Number.isFinite(t0) && t0 < pts[0][0]) pts.unshift([t0, 0, pts[0][2] - pts[0][1]]);
   const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, all: -Infinity }[LRANGE];
   const P = pts.filter(p => p[0] >= from); if (!P.length) P.push(pts[pts.length - 1]);
-  const capAt = t => (SZ().history || []).reduce((c, h) => h.from <= t ? h.capital : c, (SZ().history || [])[0]?.capital || SZ().capital);
+  const capAt = t => (SZ().history || []).reduce((c, h) => Date.parse(h.from) <= t ? h.capital : c, (SZ().history || [])[0]?.capital || SZ().capital);
   let nv = 1, pv = 0; const labels = P.map(p => utcLabel(p[0])), nav = P.map(p => { nv += (p[1] - pv) / capAt(p[0]); pv = p[1]; return nv; }), pnl = P.map(p => p[1]);
   const last = pts[pts.length - 1]; let pk = -Infinity, mdd = 0; pts.forEach(p => { pk = Math.max(pk, p[1]); mdd = Math.min(mdd, p[1] - pk); });
   $('#livechart-meta').textContent = `上线 ${bj(W?.live_since_utc)} · 最新 ${utcLabel(last[0])} · 累计 ${(last[1] >= 0 ? '+' : '') + last[1].toFixed(2)}U（${pct(nv - 1, 2)}）· 最大回撤 ${mdd.toFixed(2)}U · 权益 ${last[2].toFixed(2)}U`;
