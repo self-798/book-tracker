@@ -163,7 +163,20 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="status" id="latency-status"></div>
       <div class="tiles" id="latency-tiles"></div>
       <div class="sub" id="latency-meta"></div>
+      <div class="sub" id="latency-breakdown"></div>
       <div class="scroll"><table id="latency-stats"></table></div>
+      <details style="margin-top:16px"><summary>aggTrade 影子试验记录 · 2026-11-07</summary>
+        <div class="note">北京18:12–18:23，11个完整分钟、三币33根K线。实盘仍使用WS最终分钟线；以下保留试验结果，供后续比较。</div>
+        <div class="scroll"><table>
+          <tr><th>环节</th><th>实测用时</th><th>口径</th></tr>
+          <tr><td>收盘→最后一笔所需成交收到</td><td>最晚245毫秒</td><td>33根K线的最大尾单到达时间；不是纯网络延迟</td></tr>
+          <tr><td>该笔成交→交易所事件</td><td>150毫秒</td><td>成交在收盘前28毫秒，事件在收盘后122毫秒</td></tr>
+          <tr><td>该事件→服务器收到</td><td>约123毫秒</td><td>含传输与接收；跨机器时钟估算</td></tr>
+          <tr><td>本地模型计算</td><td>10–11毫秒</td><td>四轮实时影子模型处理耗时</td></tr>
+          <tr><td>收盘→影子目标生成</td><td>420–424毫秒</td><td>400毫秒封口、四轮；不含实盘发布、执行器接收或发单</td></tr>
+        </table></div>
+        <div class="note">aggTrade官方100毫秒推送不等于本机100毫秒内收齐尾单。按接收时间回放：100毫秒封口三币OHLCV对齐3/11轮，200毫秒6/11轮，250/300/400毫秒各11/11轮。250毫秒尚未实时验证；四轮400毫秒实时模型及绝对目标均对齐。短样本不代表长期保证。</div>
+      </details>
       <h3 style="font-size:14px;margin:18px 0 6px">最近订单用时</h3>
       <div class="scroll" style="max-height:350px;overflow-y:auto"><table id="latency-orders"></table></div>
       <div class="note" id="latency-note"></div>
@@ -306,6 +319,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="row"><h2 style="margin:0">当前行情与调仓速度</h2><button id="latency-detail">查看用时明细</button></div>
       <div class="status" id="latency-live-status"></div>
       <div class="tiles" id="latency-live-tiles"></div>
+      <div class="sub" id="latency-live-breakdown"></div>
       <div class="note">按已完成分钟生成目标。WS 主链收到收盘确认后立即计算，REST 负责故障补数；目标发布后即时通知执行器。行情接收、模型处理与目标发布分别计时；成交还取决于挂单方式。“执行”页可查看统计。</div>
     </div>
 
@@ -987,15 +1001,18 @@ function latencyTargetState(current, at = Date.now()) {
 function latencySeconds(value) {
   return value == null || !Number.isFinite(+value) ? '未记录' : `${(+value).toFixed(+value < 10 ? 2 : 1)} 秒`;
 }
+function latencyDuration(value) {
+  return value == null || !Number.isFinite(+value) || +value < 0 ? '未记录' : +value < 1 ? `${(+value * 1000).toFixed(1)} 毫秒` : latencySeconds(value);
+}
 function drawLatencyCurrent() {
   if (!FEED?.latency) return;
   const C = FEED.latency.current || {};
-  const target = latencyTargetState(C), seconds = latencySeconds;
+  const target = latencyTargetState(C), seconds = latencyDuration;
   const current = [
     ['行情接收', seconds(C.market_delay_s), '分钟收盘 → 实际收到行情'],
     ['模型处理', seconds(C.compute_s), C.pipeline === 'ws_v1' ? '本次指标与账本更新耗时' : '含取数、读取与计算的总耗时'],
     ['目标发布', seconds(C.publish_delay_s), '分钟收盘 → 调仓快照可用'],
-    ['目标距今', seconds(target.age_s), target.valid ? '当前目标有效' : '当前目标不可用于开仓']
+    ['目标距今', latencySeconds(target.age_s), target.valid ? '当前目标有效' : '当前目标不可用于开仓']
   ];
   for (const id of ['latency-tiles', 'latency-live-tiles']) {
     const tiles = $('#' + id); tiles.replaceChildren();
@@ -1003,15 +1020,18 @@ function drawLatencyCurrent() {
   }
   const status = target.valid ? '当前目标在有效期内；下单仅在净目标变化且达到交易门槛时发生。' : '调仓目标尚未就绪、已过期或日期不符，查看行情与发布用时定位等待环节。';
   for (const id of ['latency-status', 'latency-live-status']) { $('#' + id).textContent = status; $('#' + id).classList.toggle('warn', !target.valid); }
+  const source = C.market_source === 'ws_final_kline' ? 'WS最终分钟线' : C.market_source ? 'REST行情' : '行情来源未记录';
+  const breakdown = `${source}${C.critical_market_symbol ? ' · 最后收到 ' + C.critical_market_symbol : ''}：收盘→交易所事件 ${seconds(C.exchange_event_delay_s)} · 事件→服务器收到 ${seconds(C.event_to_receive_s)} · 纯计算 ${seconds(C.pure_compute_s)}。传输段含接收处理，受跨机器时钟偏差影响。`;
+  for (const id of ['latency-breakdown', 'latency-live-breakdown']) $('#' + id).textContent = breakdown;
 }
 function drawLatency() {
   const L = FEED?.latency;
   $('#latency-card').hidden = !L; $('#latency-live-card').hidden = !L;
   if (!L) return;
   drawLatencyCurrent();
-  const C = L.current || {}, seconds = latencySeconds;
+  const C = L.current || {}, seconds = latencyDuration;
   $('#latency-meta').textContent = `行情分钟 ${C.model_asof_utc ? bj(C.model_asof_utc) : '未记录'} · 行情收到 ${C.market_received_at_utc ? bj(C.market_received_at_utc) : '未记录'} · 目标对应分钟 ${C.target_model_asof_utc ? bj(C.target_model_asof_utc) : '未记录'}（北京）；今日从北京 08:00 起。`;
-  const metrics = [['market_delay_s', '行情：收盘→收到'], ['compute_s', '模型计算'], ['model_delay_s', '收盘→模型完成'], ['publish_delay_s', '收盘→目标发布'],
+  const metrics = [['market_delay_s', '行情：收盘→收到'], ['exchange_event_delay_s', '收盘→交易所事件'], ['event_to_receive_s', '事件→服务器收到'], ['compute_s', '模型处理'], ['pure_compute_s', '其中：纯计算'], ['model_delay_s', '收盘→模型完成'], ['publish_delay_s', '收盘→目标发布'],
     ['target_to_submit_s', '快照可用→首发单'], ['first_fill_s', '发单→首次成交'], ['final_fill_s', '发单→全部成交']];
   const cells = stat => { const s = stat || {}; return `<td>${s.n ?? 0}</td><td>${seconds(s.p50)}</td><td>${seconds(s.p95)}</td><td>${seconds(s.max)}</td>`; };
   $('#latency-stats').innerHTML = '<tr><th rowspan="2">环节</th><th colspan="4">今日</th><th colspan="4">近 7 日</th></tr><tr><th>样本</th><th>P50</th><th>P95</th><th>最长</th><th>样本</th><th>P50</th><th>P95</th><th>最长</th></tr>' +
