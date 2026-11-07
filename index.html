@@ -158,6 +158,17 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="note">账户只交易所有腿合计、按最小下单量取整后的净目标。单腿（例如 CTA 4H）的变化通常很小，经常不到 BTC 一手（0.001），所以多数 4H 节点模型调了仓、账户不需要下单。纸面账户每次都按模型调仓。</div>
     </div>
 
+    <div class="card" id="latency-card" hidden>
+      <h2>行情与调仓用时</h2>
+      <div class="status" id="latency-status"></div>
+      <div class="tiles" id="latency-tiles"></div>
+      <div class="sub" id="latency-meta"></div>
+      <div class="scroll"><table id="latency-stats"></table></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">最近订单用时</h3>
+      <div class="scroll" style="max-height:350px;overflow-y:auto"><table id="latency-orders"></table></div>
+      <div class="note" id="latency-note"></div>
+    </div>
+
     <div class="card" id="orders-card" hidden>
       <h2>订单全过程</h2>
       <div class="tiles" id="order-stats"></div>
@@ -291,6 +302,13 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     </div>
 
 
+    <div class="card" id="latency-live-card" hidden>
+      <div class="row"><h2 style="margin:0">当前行情与调仓速度</h2><button id="latency-detail">查看用时明细</button></div>
+      <div class="status" id="latency-live-status"></div>
+      <div class="tiles" id="latency-live-tiles"></div>
+      <div class="note">分钟收盘后等待约 3 秒再取行情（旧版本为 20 秒）。行情接收、模型计算、目标发布分别记录；“执行”页查看今日与近 7 日统计。</div>
+    </div>
+
     <div class="card" id="runtime-card">
       <div class="row">
         <h2 style="margin:0">账户净值与实际持仓</h2>
@@ -355,10 +373,25 @@ const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).
 const pct = (x, d = 2) => (x >= 0 ? '+' : '') + (x * 100).toFixed(d) + '%';
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let ENC = null, DATA = null, charts = {}, sessionPassword = null, refreshTimer = null, refreshing = false, runtimeMode = 'live';
-let FEED = null, FEED_CHANNEL = null, FEED_TRIED = '', LIVE_CFG = null;
+let FEED = null, FEED_CHANNEL = null, FEED_SOURCE = null, FEED_TRIED = '', LIVE_CFG = null;
+const RUNTIME_LATEST = {};
 // Real-time feed: A = S3 (1 min, URL from live_config.json once the bucket exists), B = public data repo (5 min), else daily only.
 const FEED_B = 'https://raw.githubusercontent.com/self-798/book-tracker-live/data/live.enc.json';
 const FEED_MAX_AGE = { A: 180, B: 900 };
+function feedFreshness() {
+  const age = (Date.now() - Date.parse(FEED?.generated_at_utc)) / 1000;
+  const valid = Number.isFinite(age) && age >= -30;
+  const expired = valid && age > (FEED_MAX_AGE[FEED_SOURCE || FEED_CHANNEL] || 120);
+  const fresh = valid && age <= 120 && !expired;
+  return { age: valid ? Math.max(0, Math.round(age)) : null, valid, expired, fresh,
+    label: !valid ? '快照时间不可用' : expired ? '数据过期' : fresh ? '更新正常' : '更新延迟' };
+}
+function newerRuntimeSnapshot(candidate, current, mode) {
+  if (!candidate || candidate.mode !== mode || !candidate.account) return false;
+  const at = Date.parse(candidate.observed_at_utc), previous = Date.parse(current?.observed_at_utc);
+  if (!Number.isFinite(at) || at > Date.now() + 30000) return false;
+  return !current || current.mode !== mode || !current.account || !Number.isFinite(previous) || previous > Date.now() + 30000 || at > previous;
+}
 
 async function openEnvelope(env, pw) {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
@@ -392,19 +425,30 @@ async function loadFeed(pw) {
     if (!url) { tried.push(`${name} 未配置`); continue; }
     try {
       const feed = await feedFrom(url, pw), age = (Date.now() - Date.parse(feed.generated_at_utc)) / 1000;
-      if (!Number.isFinite(age) || age > FEED_MAX_AGE[name]) { tried.push(`${name} 过期 ${Math.round(age / 60)} 分钟`); if (!FEED || name === 'B') { FEED = FEED || feed; } continue; }
-      FEED = feed; FEED_CHANNEL = name; FEED_TRIED = tried.join('，'); return;
+      if (!Number.isFinite(age) || age < -30) { tried.push(`${name} 快照时间不可用`); continue; }
+      if (age > FEED_MAX_AGE[name]) {
+        tried.push(`${name} 过期 ${Math.round(age / 60)} 分钟`);
+        if (!FEED || Date.parse(feed.generated_at_utc) > Date.parse(FEED.generated_at_utc)) { FEED = feed; FEED_SOURCE = name; }
+        continue;
+      }
+      FEED = feed; FEED_SOURCE = name; FEED_CHANNEL = name; FEED_TRIED = tried.join('，'); return;
     } catch (e) { tried.push(`${name} 不可用（${e?.name === 'TimeoutError' ? '超时 30 秒' : e?.name === 'OperationError' ? '解密失败' : (e?.message || e?.name || '网络错误')}）`); }
   }
   FEED_CHANNEL = null; FEED_TRIED = tried.join('，');
 }
 // The feed replaces the daily file's intraday snapshot and account snapshots only when it is newer.
 function applyFeed() {
-  if (!FEED || !DATA) return;
-  const m = FEED.model, cur = DATA.model_intraday;
+  if (!DATA) return;
+  const m = FEED?.model, cur = DATA.model_intraday;
   if (m && m.status === 'ok' && (!cur || !cur.asof_utc || Date.parse(m.asof_utc) > Date.parse(cur.asof_utc))) DATA.model_intraday = { ...(cur || {}), ...m };
   DATA.runtime = DATA.runtime || {};
-  for (const [mode, key] of [['paper', 'paper_account'], ['live', 'live_account']]) if (FEED[key]) DATA.runtime[mode] = FEED[key];
+  for (const [mode, key] of [['paper', 'paper_account'], ['live', 'live_account']]) {
+    // Keep observations monotonic even when the five-minute daily file is older than the last feed.
+    for (const candidate of [RUNTIME_LATEST[mode], FEED?.[key]]) {
+      if (newerRuntimeSnapshot(candidate, DATA.runtime[mode], mode)) DATA.runtime[mode] = candidate;
+    }
+    if (newerRuntimeSnapshot(DATA.runtime[mode], RUNTIME_LATEST[mode], mode)) RUNTIME_LATEST[mode] = DATA.runtime[mode];
+  }
 }
 function store(get, v) { try { if (get) return localStorage.getItem(KEY); if (v === null) localStorage.removeItem(KEY); else localStorage.setItem(KEY, v); } catch (e) { return null; } }
 
@@ -437,8 +481,8 @@ async function refreshData(force = false) {
       catch (e) { dailyFailed = true; }                 // keep the last daily snapshot
     }
     applyFeed(); render();
-    const ok = FEED_CHANNEL && FEED?.generated_at_utc !== undefined;
-    $('#refresh-status').classList.toggle('warn', !ok || dailyFailed);
+    const freshness = feedFreshness(), ok = FEED_CHANNEL && freshness.valid && !freshness.expired;
+    $('#refresh-status').classList.toggle('warn', !ok || !freshness.fresh || dailyFailed);
     $('#refresh-status').textContent = `已刷新 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · 实时数据每 60 秒${ok ? '' : '（本次未取到）'}、日频数据每 5 分钟${dailyFailed ? '（日频本次失败，显示上次结果）' : ''}${FEED?.generated_at_utc !== prevFeed ? '' : ' · 实时数据尚无新版本'}`;
   } catch (e) {
     $('#refresh-status').classList.add('warn');
@@ -473,7 +517,7 @@ function render() {
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
   drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
   drawTrack(); drawFeedStatus(); drawDetail(); drawWallet(); drawCost(); drawLiveChart(); applyView();
-  for (const f of [drawStatus, drawTimeline, drawRisk, drawAttrib, drawOrders, drawPerf]) { try { f(); } catch (e) { console.error(f.name, e); } }
+  for (const f of [drawStatus, drawTimeline, drawRisk, drawAttrib, drawOrders, drawLatency, drawPerf]) { try { f(); } catch (e) { console.error(f.name, e); } }
   applyTab();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
@@ -589,9 +633,10 @@ function drawRuntime() {
   const fresh = Number.isFinite(age) && age >= -30 && age <= 120;
   const healthy = h.status === 'ok' && h.reconciled === true && fresh;
   const labels = { ok: '正常', stale: '数据过期', degraded: '部分数据不可用', disconnected: '连接中断' };
-  status.textContent = `${modeLabel} · ${rejected ? '账户快照校验失败，显示上次可用状态 · ' : ''}${labels[h.status] || '状态未知'}${!fresh ? ' · 快照时间过期或不可用' : ''}${h.reconciled !== true ? ' · 尚未完成对账' : ''}`;
+  const stateLabel = fresh ? (labels[h.status] || '状态未知') : Number.isFinite(age) && age > 120 ? '数据过期' : '快照时间不可用';
+  status.textContent = `${modeLabel} · ${rejected ? '账户快照校验失败，显示上次可用状态 · ' : ''}${stateLabel}${h.reconciled !== true ? ' · 尚未完成对账' : ''}`;
   status.classList.toggle('warn', !healthy || rejected);
-  meta.textContent = `账户 ${runtimeText(snapshot.account_alias)} · 账户观测 ${bj(snapshot.observed_at_utc)} · 最近对账 ${h.last_reconcile_at_utc ? bj(h.last_reconcile_at_utc) : "—"}（北京）`;
+  meta.textContent = `账户 ${runtimeText(snapshot.account_alias)} · 账户观测 ${bj(snapshot.observed_at_utc)}${Number.isFinite(age) && age >= 0 ? `（${age < 120 ? Math.round(age) + ' 秒前' : Math.round(age / 60) + ' 分钟前'}）` : ''} · 最近对账 ${h.last_reconcile_at_utc ? bj(h.last_reconcile_at_utc) : "—"}（北京）`;
   tiles.append(
     runtimeTile('账户净值', runtimeNumber(account.unit_nav, 6), '独立计算并剔除出入金影响'),
     runtimeTile('账户权益', runtimeNumber(account.equity, 2), runtimeText(account.currency)),
@@ -607,7 +652,7 @@ function drawRuntime() {
   } else {
     const row = runtimeRow([healthy && Array.isArray(snapshot.positions) ? '已对账，无持仓' : '暂无可确认的实际持仓']); row.firstChild.colSpan = 5; table.append(row);
   }
-  note.textContent = '实际持仓来自账户快照，与上方策略目标分别记录。缺失数值显示 —；净值未接入时不以 1 代替。';
+  note.textContent = `${fresh ? '' : '账户快照超过 120 秒未更新或时间无效，下列数值仅为最后记录，不能确认当前持仓。'}实际持仓来自账户快照，与上方策略目标分别记录。缺失数值显示 —；净值未接入时不以 1 代替。`;
   drawFills();
 }
 document.querySelectorAll('#runtime-mode button').forEach(button => button.addEventListener('click', () => {
@@ -620,11 +665,10 @@ document.querySelectorAll('#runtime-mode button').forEach(button => button.addEv
 const utcLabel = t => new Date(t + 288e5).toISOString().slice(5, 16).replace('T', ' ');
 const bj = v => { const t = typeof v === 'number' ? v : Date.parse(v); return Number.isFinite(t) ? new Date(t + 288e5).toISOString().slice(0, 16).replace('T', ' ') : (v ?? '—'); };
 function drawFeedStatus() {
-  const el = $('#feed-status');
-  if (FEED && FEED_CHANNEL) {
-    const age = Math.max(0, Math.round((Date.now() - Date.parse(FEED.generated_at_utc)) / 1000));
-    el.classList.toggle('warn', age > 120);
-    el.textContent = `实时数据：通道 ${FEED_CHANNEL}（${FEED_CHANNEL === 'A' ? 'S3，每分钟' : 'GitHub 备用，约 5–10 分钟'}）· 生成于 ${bj(FEED.generated_at_utc)} · ${age < 120 ? age + ' 秒前' : Math.round(age / 60) + ' 分钟前'}${FEED_TRIED ? ' · ' + FEED_TRIED : ''}`;
+  const el = $('#feed-status'), f = feedFreshness(), channel = FEED_SOURCE || FEED_CHANNEL;
+  if (FEED) {
+    el.classList.toggle('warn', !FEED_CHANNEL || !f.fresh);
+    el.textContent = `实时数据：${f.label}${FEED_CHANNEL ? '' : '（本次通道不可用，保留最后快照）'} · 通道 ${channel || '未知'}（${channel === 'A' ? '每分钟' : channel === 'B' ? '备用，约 5–10 分钟' : '来源未记录'}）· 生成于 ${bj(FEED.generated_at_utc)}${f.age == null ? '' : ` · ${f.age < 120 ? f.age + ' 秒前' : Math.round(f.age / 60) + ' 分钟前'}`} · 账户观测超过 120 秒单独标为过期${FEED_TRIED ? ' · ' + FEED_TRIED : ''}`;
   } else {
     el.classList.add('warn');
     el.textContent = `实时数据暂不可用（${FEED_TRIED || '未取得'}），以下为按日记录${FEED ? '与最后一次实时快照' : ''}。`;
@@ -839,10 +883,10 @@ function drawLiveChart() {
 
 // ============================================================== site 2.0: tabs, status, risk, timeline, attribution, orders, perf
 const TAB_OF = { 'status-card': 'overview', 'kpi-card': 'overview', 'track-card': 'overview', 'timeline-card': 'overview',
-  'livechart-card': 'live', 'wallet-card': 'live', 'attrib-card': 'live', 'runtime-card': 'live',
+  'livechart-card': 'live', 'wallet-card': 'live', 'attrib-card': 'live', 'runtime-card': 'live', 'latency-live-card': 'live',
   'tiles': 'model', 'nav-card': 'model', 'perf-card': 'model', 'intraday-card': 'model', 'pos-card': 'model', 'legs-card': 'model', 'vol-card': 'model',
   'dhist-card': 'model', 'h4-card': 'model', 'histpos-card': 'model', 'monthly-card': 'model',
-  'decisions-card': 'exec', 'cost-card': 'exec', 'orders-card': 'exec', 'risk-card': 'risk' };
+  'decisions-card': 'exec', 'cost-card': 'exec', 'orders-card': 'exec', 'latency-card': 'exec', 'risk-card': 'risk' };
 let TAB = 'overview';
 try { TAB = localStorage.getItem('v6_tab') || 'overview'; } catch (e) {}
 function applyTab() {
@@ -876,8 +920,8 @@ function drawStatus() {
   L.push(['持仓对目标', devState, !dv.length ? '—' : !bad.length ? '一致' : `${bad.length} 个币偏离`, dv.map(([k, d]) => `${k} 持仓 ${d.pos} / 目标 ${d.target}（${d.lots} 手）`).join('；') + ((S.jobs || []).length ? `；${S.jobs.length} 个挂单任务进行中` : '')]);
   const dl = S.daily_loss, warn = S.daily_loss_warn || 20, stop = S.daily_loss_stop || 30;
   L.push(['单日止损', S.halted ? 'r' : dl != null && dl >= warn ? 'y' : 'g', S.halted ? '已熔断' : dl == null ? '—' : `今日 ${uu(-dl)}`, `北京 08:00 起亏损 ${dl == null ? '—' : dl.toFixed(2)}U；${warn}U 黄灯，${stop}U 熔断（熔断只禁止加仓，不平仓，次日 08:00 解除）`]);
-  const fa = ageS(FEED?.generated_at_utc);
-  L.push(['实时数据', fa == null ? 'n' : fa <= 180 ? 'g' : fa <= 900 ? 'y' : 'r', fmtAge(fa), `通道 ${FEED_CHANNEL || '—'}；生成于 ${bj(FEED?.generated_at_utc)}`]);
+  const freshness = feedFreshness();
+  L.push(['实时数据', !freshness.valid || freshness.expired ? 'r' : freshness.fresh && FEED_CHANNEL ? 'g' : 'y', freshness.label, `通道 ${FEED_SOURCE || FEED_CHANNEL || '—'}；生成于 ${bj(FEED?.generated_at_utc)}；${fmtAge(freshness.age)}${FEED_CHANNEL ? '' : '；本次通道不可用，保留最后快照'}`]);
   // Only conditions that are still active colour the light; resolved ones are listed as history.
   const act = A.filter(a => a.active), errs = act.filter(a => a.level === 'error'), warns = act.filter(a => a.level === 'warn');
   const resolved = A.filter(a => !a.active && a.level !== 'info').length;
@@ -932,6 +976,34 @@ function drawAttrib() {
   const c = v => `<td>${uu(v, 3)}</td>`;
   $('#attrib-tab').innerHTML = '<tr><th>交易日</th><th>窗口（北京）</th><th>纸面</th><th>实盘</th><th>差额</th><th>模型自身</th><th>取整</th><th>时点</th><th>执行成本</th><th>资金费</th><th>残差</th></tr>' +
     [...A.days].reverse().map(d => `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(d.paper)}${c(d.live)}<td><b>${uu(d.gap, 3)}</b></td>${c(d.model_vs_ideal)}${c(d.rounding)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(d.residual)}</tr>`).join('');
+}
+function drawLatency() {
+  const L = FEED?.latency;
+  $('#latency-card').hidden = !L; $('#latency-live-card').hidden = !L;
+  if (!L) return;
+  const C = L.current || {}, seconds = value => value == null || !Number.isFinite(+value) ? '未记录' : `${(+value).toFixed(+value < 10 ? 2 : 1)} 秒`;
+  const current = [
+    ['行情接收', seconds(C.market_delay_s), '分钟收盘 → 实际收到行情'],
+    ['模型计算', seconds(C.compute_s), '本次计算耗时'],
+    ['目标发布', seconds(C.publish_delay_s), '分钟收盘 → 调仓快照可用'],
+    ['目标距今', seconds(C.target_age_s), C.target_valid ? '当前目标有效' : '当前目标不可用于开仓']
+  ];
+  for (const id of ['latency-tiles', 'latency-live-tiles']) {
+    const tiles = $('#' + id); tiles.replaceChildren();
+    current.forEach(([label, value, note]) => tiles.append(runtimeTile(label, value, note)));
+  }
+  const status = C.target_valid ? '目标持续更新；下单仅在净目标变化且达到交易门槛时发生。' : '调仓目标尚未就绪或已过期，查看行情与发布用时定位等待环节。';
+  for (const id of ['latency-status', 'latency-live-status']) { $('#' + id).textContent = status; $('#' + id).classList.toggle('warn', !C.target_valid); }
+  $('#latency-meta').textContent = `行情分钟 ${C.model_asof_utc ? bj(C.model_asof_utc) : '未记录'} · 行情收到 ${C.market_received_at_utc ? bj(C.market_received_at_utc) : '未记录'} · 目标对应分钟 ${C.target_model_asof_utc ? bj(C.target_model_asof_utc) : '未记录'}（北京）；今日从北京 08:00 起。`;
+  const metrics = [['market_delay_s', '行情：收盘→收到'], ['compute_s', '模型计算'], ['model_delay_s', '收盘→模型完成'], ['publish_delay_s', '收盘→目标发布'],
+    ['target_to_submit_s', '快照可用→首发单'], ['first_fill_s', '发单→首次成交'], ['final_fill_s', '发单→全部成交']];
+  const cells = stat => { const s = stat || {}; return `<td>${s.n ?? 0}</td><td>${seconds(s.p50)}</td><td>${seconds(s.p95)}</td><td>${seconds(s.max)}</td>`; };
+  $('#latency-stats').innerHTML = '<tr><th rowspan="2">环节</th><th colspan="4">今日</th><th colspan="4">近 7 日</th></tr><tr><th>样本</th><th>P50</th><th>P95</th><th>最长</th><th>样本</th><th>P50</th><th>P95</th><th>最长</th></tr>' +
+    metrics.map(([key, label]) => `<tr><td>${label}</td>${cells(L.today?.metrics?.[key])}${cells(L.days7?.metrics?.[key])}</tr>`).join('');
+  $('#latency-orders').innerHTML = '<tr><th>发单（北京）</th><th>合约</th><th>订单</th><th>方式</th><th>快照→本单</th><th>首次成交</th><th>全部成交</th><th>进度</th></tr>' +
+    (L.recent || []).map(o => `<tr><td>${esc(bj(o.t).slice(5))}</td><td>${esc(o.symbol || '—')}</td><td title="${esc(o.cid)}">${esc(String(o.cid || '').slice(-12))}</td><td>${o.conditional ? '保护止损' : String(o.type || '').toUpperCase() === 'MARKET' ? '市价' : '挂单'}</td><td>${seconds(o.target_to_submit_s)}</td><td>${seconds(o.first_fill_s)}</td><td>${seconds(o.final_fill_s)}</td><td>${o.complete ? '全部成交' : o.filled_qty > 0 ? '部分成交' : '尚无成交'}</td></tr>`).join('');
+  $('#latency-note').textContent = `${L.notes || ''} P50 为中位数，P95 为 95% 的样本不超过的用时。每分钟行情快照计一次；首发单按快照与合约计一次；成交按唯一订单计数。${L.history_truncated ? ' 历史日志较大，统计仅覆盖已读取的最近记录。' : ''}`;
+  $('#latency-detail').onclick = () => { TAB = 'exec'; try { localStorage.setItem('v6_tab', TAB); } catch (e) {} applyTab(); $('#latency-card').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 }
 function drawOrders() {
   const O = FEED?.orders; $('#orders-card').hidden = !O; if (!O) return;
