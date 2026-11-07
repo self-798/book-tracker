@@ -306,7 +306,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="row"><h2 style="margin:0">当前行情与调仓速度</h2><button id="latency-detail">查看用时明细</button></div>
       <div class="status" id="latency-live-status"></div>
       <div class="tiles" id="latency-live-tiles"></div>
-      <div class="note">分钟收盘后等待约 3 秒再取行情（旧版本为 20 秒）。行情接收、模型计算、目标发布分别记录；“执行”页查看今日与近 7 日统计。</div>
+      <div class="note">按已完成分钟生成目标。WS 主链收到收盘确认后立即计算，REST 负责故障补数；目标发布后即时通知执行器。行情接收、模型处理与目标发布分别计时；成交还取决于挂单方式。“执行”页可查看统计。</div>
     </div>
 
     <div class="card" id="runtime-card">
@@ -993,7 +993,7 @@ function drawLatencyCurrent() {
   const target = latencyTargetState(C), seconds = latencySeconds;
   const current = [
     ['行情接收', seconds(C.market_delay_s), '分钟收盘 → 实际收到行情'],
-    ['模型计算', seconds(C.compute_s), '本次计算耗时'],
+    ['模型处理', seconds(C.compute_s), C.pipeline === 'ws_v1' ? '本次指标与账本更新耗时' : '含取数、读取与计算的总耗时'],
     ['目标发布', seconds(C.publish_delay_s), '分钟收盘 → 调仓快照可用'],
     ['目标距今', seconds(target.age_s), target.valid ? '当前目标有效' : '当前目标不可用于开仓']
   ];
