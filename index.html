@@ -802,7 +802,7 @@ function drawPositions() {
   const tot = C.map(c => (p.daily[c] || 0) + (p.cta4h[c] || 0)), mx = Math.max(0.05, ...tot.map(Math.abs));
   $('#postab').innerHTML = `<tr><th>币种</th><th>日线各腿</th><th>CTA 4H（首根）</th><th>合计</th><th>方向</th><th style="text-align:left">空 ← → 多</th></tr>` +
     C.map((c, i) => `<tr><td>${c}</td><td>${pct(p.daily[c])}</td><td>${pct(p.cta4h[c])}</td><td><b>${pct(tot[i])}</b></td><td>${tot[i] > 0.0005 ? '多' : tot[i] < -0.0005 ? '空' : '平'}</td><td>${barCell(tot[i], mx)}</td></tr>`).join('');
-  $('#posnote').textContent = `日频以 UTC 00:00（北京时间 08:00）为新交易日起点，08:05 首次计算。CTA 4H 规则在北京时间 00:00、04:00、08:00、12:00、16:00、20:00 决策；此表只显示目标日第一根 4H 目标，盘中重建快照见上方模型估算。FADE00 规则在北京时间 08:30 判断：若开盘 30 分钟涨跌超过前 20 天 1σ 就反向进场，12:00 平仓；三个币合计规模 ${pct(p.fade00_size, 1)} 策略净值（每币 ${pct(p.fade00_size / 3, 1)}）。`;
+  $('#posnote').textContent = `日频以 UTC 00:00（北京时间 08:00）为新交易日起点，新目标在完整行情和初始化就绪后发布。CTA 4H 规则在北京时间 00:00、04:00、08:00、12:00、16:00、20:00 决策；此表只显示目标日第一根 4H 目标，盘中重建快照见上方模型估算。FADE00 规则在北京时间 08:30 判断：若开盘 30 分钟涨跌超过前 20 天 1σ 就反向进场，12:00 平仓；三个币合计规模 ${pct(p.fade00_size, 1)} 策略净值（每币 ${pct(p.fade00_size / 3, 1)}）。`;
   const legs = Object.entries(p.by_leg || {});
   const cell = v => `<td>${v == null || !Number.isFinite(+v) ? '—' : pct(+v)}</td>`;
   const sec = t => `<tr><td colspan="${C.length + 1}" class="sub" style="text-align:left;padding-top:10px"><b>${t}</b></td></tr>`;
@@ -977,23 +977,39 @@ function drawAttrib() {
   $('#attrib-tab').innerHTML = '<tr><th>交易日</th><th>窗口（北京）</th><th>纸面</th><th>实盘</th><th>差额</th><th>模型自身</th><th>取整</th><th>时点</th><th>执行成本</th><th>资金费</th><th>残差</th></tr>' +
     [...A.days].reverse().map(d => `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(d.paper)}${c(d.live)}<td><b>${uu(d.gap, 3)}</b></td>${c(d.model_vs_ideal)}${c(d.rounding)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(d.residual)}</tr>`).join('');
 }
-function drawLatency() {
-  const L = FEED?.latency;
-  $('#latency-card').hidden = !L; $('#latency-live-card').hidden = !L;
-  if (!L) return;
-  const C = L.current || {}, seconds = value => value == null || !Number.isFinite(+value) ? '未记录' : `${(+value).toFixed(+value < 10 ? 2 : 1)} 秒`;
+function latencyTargetState(current, at = Date.now()) {
+  const generated = Date.parse(current.target_generated_at_utc), until = Date.parse(current.target_valid_until_utc);
+  const knownAge = Number.isFinite(generated) && generated <= at;
+  return { age_s: knownAge ? (at - generated) / 1000 : null,
+    valid: current.target_valid === true && knownAge && Number.isFinite(until) && until >= at
+      && current.target_trade_day_utc === new Date(at).toISOString().slice(0, 10) };
+}
+function latencySeconds(value) {
+  return value == null || !Number.isFinite(+value) ? '未记录' : `${(+value).toFixed(+value < 10 ? 2 : 1)} 秒`;
+}
+function drawLatencyCurrent() {
+  if (!FEED?.latency) return;
+  const C = FEED.latency.current || {};
+  const target = latencyTargetState(C), seconds = latencySeconds;
   const current = [
     ['行情接收', seconds(C.market_delay_s), '分钟收盘 → 实际收到行情'],
     ['模型计算', seconds(C.compute_s), '本次计算耗时'],
     ['目标发布', seconds(C.publish_delay_s), '分钟收盘 → 调仓快照可用'],
-    ['目标距今', seconds(C.target_age_s), C.target_valid ? '当前目标有效' : '当前目标不可用于开仓']
+    ['目标距今', seconds(target.age_s), target.valid ? '当前目标有效' : '当前目标不可用于开仓']
   ];
   for (const id of ['latency-tiles', 'latency-live-tiles']) {
     const tiles = $('#' + id); tiles.replaceChildren();
     current.forEach(([label, value, note]) => tiles.append(runtimeTile(label, value, note)));
   }
-  const status = C.target_valid ? '目标持续更新；下单仅在净目标变化且达到交易门槛时发生。' : '调仓目标尚未就绪或已过期，查看行情与发布用时定位等待环节。';
-  for (const id of ['latency-status', 'latency-live-status']) { $('#' + id).textContent = status; $('#' + id).classList.toggle('warn', !C.target_valid); }
+  const status = target.valid ? '当前目标在有效期内；下单仅在净目标变化且达到交易门槛时发生。' : '调仓目标尚未就绪、已过期或日期不符，查看行情与发布用时定位等待环节。';
+  for (const id of ['latency-status', 'latency-live-status']) { $('#' + id).textContent = status; $('#' + id).classList.toggle('warn', !target.valid); }
+}
+function drawLatency() {
+  const L = FEED?.latency;
+  $('#latency-card').hidden = !L; $('#latency-live-card').hidden = !L;
+  if (!L) return;
+  drawLatencyCurrent();
+  const C = L.current || {}, seconds = latencySeconds;
   $('#latency-meta').textContent = `行情分钟 ${C.model_asof_utc ? bj(C.model_asof_utc) : '未记录'} · 行情收到 ${C.market_received_at_utc ? bj(C.market_received_at_utc) : '未记录'} · 目标对应分钟 ${C.target_model_asof_utc ? bj(C.target_model_asof_utc) : '未记录'}（北京）；今日从北京 08:00 起。`;
   const metrics = [['market_delay_s', '行情：收盘→收到'], ['compute_s', '模型计算'], ['model_delay_s', '收盘→模型完成'], ['publish_delay_s', '收盘→目标发布'],
     ['target_to_submit_s', '快照可用→首发单'], ['first_fill_s', '发单→首次成交'], ['final_fill_s', '发单→全部成交']];
@@ -1005,6 +1021,8 @@ function drawLatency() {
   $('#latency-note').textContent = `${L.notes || ''} P50 为中位数，P95 为 95% 的样本不超过的用时。每分钟行情快照计一次；首发单按快照与合约计一次；成交按唯一订单计数。${L.history_truncated ? ' 历史日志较大，统计仅覆盖已读取的最近记录。' : ''}`;
   $('#latency-detail').onclick = () => { TAB = 'exec'; try { localStorage.setItem('v6_tab', TAB); } catch (e) {} applyTab(); $('#latency-card').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 }
+// Keep the displayed age and validity current even if the feed is offline. No network or statistics work here.
+setInterval(() => { if (DATA && document.visibilityState === 'visible') drawLatencyCurrent(); }, 1000);
 function drawOrders() {
   const O = FEED?.orders; $('#orders-card').hidden = !O; if (!O) return;
   const s = O.stats || {};
