@@ -391,6 +391,10 @@ let FEED = null, FEED_CHANNEL = null, FEED_SOURCE = null, FEED_TRIED = '', LIVE_
 const RUNTIME_LATEST = {};
 // Real-time feed: A = S3 (1 min, URL from live_config.json once the bucket exists), B = public data repo (5 min), else daily only.
 const FEED_B = 'https://raw.githubusercontent.com/self-798/book-tracker-live/data/live.enc.json';
+// Fallback when live_config.json is momentarily unreachable, so one failed fetch never disables channel A for the session.
+const FEED_A_DEFAULT = 'https://book-tracker-live.s3.eu-north-1.amazonaws.com/live/live.enc.json';
+// AbortSignal.timeout is missing on older mobile browsers; fall back to an AbortController.
+const timeoutSignal = ms => { if (AbortSignal.timeout) return AbortSignal.timeout(ms); const c = new AbortController(); setTimeout(() => c.abort(new DOMException('timeout', 'TimeoutError')), ms); return c.signal; };
 const FEED_MAX_AGE = { A: 180, B: 900 };
 function feedFreshness() {
   const age = (Date.now() - Date.parse(FEED?.generated_at_utc)) / 1000;
@@ -417,25 +421,26 @@ async function openEnvelope(env, pw) {
 }
 async function decrypt(pw, fresh = false) {
   if (!ENC || fresh) {
-    const response = await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+    const response = await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store', signal: timeoutSignal(20000) });
     if (!response.ok) throw new Error('snapshot unavailable');
     ENC = await response.json();
   }
   return openEnvelope(ENC, pw);
 }
 async function feedFrom(url, pw) {
-  const response = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(30000) });
+  const response = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store', signal: timeoutSignal(30000) });
   if (!response.ok) throw new Error('HTTP ' + response.status);
   const feed = await openEnvelope(await response.json(), pw);
   if (feed.feed !== 'v6_live_feed') throw new Error('not a feed');
   return feed;
 }
 async function loadFeed(pw) {
-  if (LIVE_CFG === null) {
-    try { const r = await fetch('live_config.json?t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(10000) }); LIVE_CFG = r.ok ? await r.json() : {}; } catch (e) { LIVE_CFG = {}; }
+  // Only a config that names channel A is kept; a failed or empty fetch is retried on the next refresh.
+  if (!LIVE_CFG?.a_url) {
+    try { const r = await fetch('live_config.json?t=' + Date.now(), { cache: 'no-store', signal: timeoutSignal(10000) }); const cfg = r.ok ? await r.json() : null; if (cfg?.a_url) LIVE_CFG = cfg; } catch (e) { /* use the default below */ }
   }
   const tried = [];
-  for (const [name, url] of [['A', LIVE_CFG && LIVE_CFG.a_url], ['B', FEED_B]]) {
+  for (const [name, url] of [['A', LIVE_CFG?.a_url || FEED_A_DEFAULT], ['B', FEED_B]]) {
     if (!url) { tried.push(`${name} 未配置`); continue; }
     try {
       const feed = await feedFrom(url, pw), age = (Date.now() - Date.parse(feed.generated_at_utc)) / 1000;
@@ -445,7 +450,9 @@ async function loadFeed(pw) {
         if (!FEED || Date.parse(feed.generated_at_utc) > Date.parse(FEED.generated_at_utc)) { FEED = feed; FEED_SOURCE = name; }
         continue;
       }
-      FEED = feed; FEED_SOURCE = name; FEED_CHANNEL = name; FEED_TRIED = tried.join('，'); return;
+      // A late-finishing older request must not replace a newer snapshot.
+      if (!FEED || !(Date.parse(feed.generated_at_utc) < Date.parse(FEED.generated_at_utc))) { FEED = feed; FEED_SOURCE = name; }
+      FEED_CHANNEL = name; FEED_TRIED = tried.join('，'); return;
     } catch (e) { tried.push(`${name} 不可用（${e?.name === 'TimeoutError' ? '超时 30 秒' : e?.name === 'OperationError' ? '解密失败' : (e?.message || e?.name || '网络错误')}）`); }
   }
   FEED_CHANNEL = null; FEED_TRIED = tried.join('，');
@@ -484,9 +491,13 @@ const saved = store(true); if (saved) unlock(saved, true);
 // The real-time feed (S3, ~40 KB) refreshes every minute on its own; the daily snapshot (GitHub Pages, ~100 KB, changes a
 // few times a day) refreshes every 5 minutes.  A failure of one never blocks the other.
 let lastDaily = Date.now(), dailyFailed = false;
+// A request frozen while a phone tab was in the background can hang past its timeout; after 90 s a new refresh may start,
+// and only the newest run clears the in-progress mark.
+let refreshStarted = 0, refreshRun = 0;
 async function refreshData(force = false) {
-  if (!sessionPassword || refreshing) return;
-  refreshing = true;
+  if (!sessionPassword) return;
+  if (refreshing && Date.now() - refreshStarted < 90000) return;
+  refreshing = true; refreshStarted = Date.now(); const run = ++refreshRun;
   try {
     const prevFeed = FEED?.generated_at_utc;
     try { await loadFeed(sessionPassword); } catch (e) { /* keep last feed */ }
@@ -501,10 +512,14 @@ async function refreshData(force = false) {
   } catch (e) {
     $('#refresh-status').classList.add('warn');
     $('#refresh-status').textContent = '刷新暂时失败，正在显示上次成功取得的数据；稍后自动重试。';
-  } finally { refreshing = false; }
+  } finally { if (run === refreshRun) refreshing = false; }
 }
-// Background tabs throttle timers: refresh as soon as the page becomes visible again.
+// Background tabs throttle timers: refresh as soon as the page is shown again, including a back/forward-cache restore
+// (mobile Safari), window focus and network reconnection. Concurrent triggers collapse into one run.
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshData(); });
+window.addEventListener('pageshow', e => { if (e.persisted) refreshData(); });
+window.addEventListener('focus', () => refreshData());
+window.addEventListener('online', () => refreshData());
 
 function stats(r) {
   if (!r.length) return { ret: 0, sr: NaN, mdd: 0 };
@@ -1086,7 +1101,9 @@ function drawPerf() {
       const yr = ms.filter(v => v != null).reduce((e, v) => e * (1 + v), 1) - 1;
       return `<tr><td>${y}</td>${ms.map(cell).join('')}<td><b>${(yr * 100).toFixed(1)}%</b></td></tr>`; }).join('');
   } else if (B) {
-    $('#perf-daily').innerHTML = '<tr><th>日期</th><th>日收益</th><th>折合（÷' + SZ().base + ' 口径，U）</th></tr>' + [...(B.daily || [])].reverse().map(([d, r]) => `<tr><td>${d}</td><td>${pct(r, 3)}</td><td>${uu(r * SZ().base, 2)}</td></tr>`).join('');
+    // Each day converts at the order base in force that day, so a capital change never rescales earlier rows.
+    const baseAt = t => { const h = SZ().history || []; let b = h.length ? +h[0].base : SZ().base; for (const x of h) if (x.from <= t) b = +x.base; return b; };
+    $('#perf-daily').innerHTML = '<tr><th>日期</th><th>日收益</th><th>折合（当日下单基数，U）</th></tr>' + [...(B.daily || [])].reverse().map(([d, r]) => `<tr><td>${d}</td><td>${pct(r, 3)}</td><td>${uu(r * baseAt(d + 'T23:59:59Z'), 2)}</td></tr>`).join('');
   }
 }
 function drawCost() {
