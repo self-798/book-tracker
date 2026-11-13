@@ -225,14 +225,31 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     <div class="card" id="livechart-card" hidden>
       <div class="row">
         <h2 style="margin:0">实盘净值与盈亏</h2>
-        <div class="seg" id="lrange"><button data-l="1d">1 天</button><button data-l="1w">1 周</button><button data-l="all" class="on">上线以来</button></div>
+        <div class="seg" id="lrange"><button data-l="1d">1 天</button><button data-l="1w">1 周</button><button data-l="1m">1 个月</button><button data-l="all" class="on">上线以来</button></div>
+      </div>
+      <div class="row tctl">
+        <div class="seg" id="lstep" aria-label="采样间隔">
+          <button data-s="0" class="on">原始</button><button data-s="300">5 分钟</button><button data-s="3600">1 小时</button><button data-s="14400">4 小时</button><button data-s="86400">1 天</button>
+        </div>
+        <div class="tdates">
+          <label>起 <input type="datetime-local" id="lfrom" step="60"></label>
+          <label>止 <input type="datetime-local" id="lto" step="60"></label>
+          <span class="sub">北京时间</span>
+          <button id="lreset" class="lnk" type="button">重置</button>
+        </div>
+      </div>
+      <div class="tdates" style="margin:-2px 0 8px">
+        <label style="cursor:pointer"><input type="checkbox" id="lshow-pnl" checked> U 盈亏</label>
+        <label style="cursor:pointer"><input type="checkbox" id="lshow-dd" checked> 回撤</label>
       </div>
       <div class="sub" id="livechart-meta"></div>
       <div class="sub" style="margin:10px 0 4px">单位净值（基金算法：出入金按当时净值申购或赎回份额，净值不受影响）</div>
       <div class="chart"><canvas id="livenav"></canvas></div>
-      <div class="sub" style="margin:10px 0 4px">累计盈亏（U，上线以来）</div>
-      <div class="chart small"><canvas id="livepnl"></canvas></div>
-      <div class="note">每 5 分钟取一次币安账户：盈亏 = 已实现 + 手续费 + 资金费 + 未实现，不含充值/划转。单位净值 = 权益 ÷ 份额，出入金按当时净值申购或赎回；与纸面模型比较看见"跟踪以来"图中的实盘线。时间为北京时间。</div>
+      <div id="livepnl-box"><div class="sub" style="margin:10px 0 4px">累计盈亏（U，上线以来）</div>
+      <div class="chart small"><canvas id="livepnl"></canvas></div></div>
+      <div id="livedd-box"><div class="sub" style="margin:10px 0 4px">回撤（单位净值相对上线以来最高点；提示框内为对应 U）</div>
+      <div class="chart small"><canvas id="livedd"></canvas></div></div>
+      <div class="note">每 5 分钟取一次币安账户（采样间隔与"跟踪以来"相同：取每个 UTC 区间末的值，1 天 = 北京 08:00）：盈亏 = 已实现 + 手续费 + 资金费 + 未实现，不含充值/划转。单位净值 = 权益 ÷ 份额，出入金按当时净值申购或赎回；与纸面模型比较看见"跟踪以来"图中的实盘线。时间为北京时间。</div>
     </div>
 
     <div class="card" id="nav-card">
@@ -883,31 +900,55 @@ function applyView() {
     };
   });
 }
-let LRANGE = 'all';
+const LIVEV = { range: 'all', from: null, to: null, step: 0, pnl: true, dd: true };
+try { const o = JSON.parse(localStorage.getItem('v6_live_chart_opts') || '{}'); if (typeof o.pnl === 'boolean') LIVEV.pnl = o.pnl; if (typeof o.dd === 'boolean') LIVEV.dd = o.dd; } catch (e) {}
 function drawLiveChart() {
   const C = FEED?.live_curve, W = FEED?.live_wallet;
   const pts = (C?.cash_flow_adjusted ? C.points : []).filter(p => p.length >= 4).map(p => [Date.parse(p[0]), +p[3], +p[2], +(p[5] ?? 1 + p[3] / SZ().capital)]).filter(p => Number.isFinite(p[0]));
   $('#livechart-card').hidden = !pts.length; if (!pts.length) return;
   const t0 = Date.parse(W?.live_since_utc || '');
   if (Number.isFinite(t0) && t0 < pts[0][0]) pts.unshift([t0, 0, pts[0][2] - pts[0][1], 1]);
-  const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, all: -Infinity }[LRANGE];
-  const P = pts.filter(p => p[0] >= from); if (!P.length) P.push(pts[pts.length - 1]);
-  const labels = P.map(p => utcLabel(p[0])), nav = P.map(p => p[3]), pnl = P.map(p => p[1]);
-  const last = pts[pts.length - 1]; let pk = -Infinity, mdd = 0; pts.forEach(p => { pk = Math.max(pk, p[3]); mdd = Math.min(mdd, p[3] / pk - 1); });
+  // Drawdown vs the running peak since go-live (p[4]), and the same in U at the current shares (p[5]).
+  let pk = -Infinity, mdd = 0; pts.forEach(p => { pk = Math.max(pk, p[3]); p[4] = p[3] / pk - 1; p[5] = (p[3] - pk) * p[2] / (p[3] || 1); mdd = Math.min(mdd, p[4]); });
+  // Window and sampling exactly as the "跟踪以来" card: preset range or typed Beijing start/end, then the last value of each UTC bucket.
+  const now = Date.now(), first = pts[0][0];
+  const preset = LIVEV.range && { '1d': now - 864e5, '1w': now - 7 * 864e5, '1m': now - 30 * 864e5, all: first }[LIVEV.range];
+  const from = Math.max(first, LIVEV.range ? preset : (LIVEV.from ?? first)), to = LIVEV.range ? Infinity : (LIVEV.to ?? Infinity);
+  const showIn = (el, t) => { if (document.activeElement !== el) el.value = Number.isFinite(t) ? toLocalUTC(t) : ''; };
+  showIn($('#lfrom'), from); showIn($('#lto'), to);
+  $('#lfrom').min = $('#lto').min = toLocalUTC(first); $('#lfrom').max = $('#lto').max = toLocalUTC(now);
+  const b_ = pts.filter(x => x[0] <= to), k_ = b_.findIndex(x => x[0] >= from), W_ = k_ < 0 ? b_.slice(-1) : b_.slice(Math.max(0, k_ - 1));
+  const P = sample(W_.length ? W_ : pts.slice(-1), LIVEV.step);
+  const labels = P.map(p => utcLabel(p[0])), nav = P.map(p => p[3]), pnl = P.map(p => p[1]), ddv = P.map(p => p[4] * 100);
+  const last = pts[pts.length - 1];
   $('#livechart-meta').textContent = `上线 ${bj(W?.live_since_utc)} · 最新 ${utcLabel(last[0])} · 单位净值 ${last[3].toFixed(4)}（${pct(last[3] - 1, 2)}）· 累计 ${(last[1] >= 0 ? '+' : '') + last[1].toFixed(2)}U · 净值最大回撤 ${pct(mdd, 2)} · 权益 ${last[2].toFixed(2)}U`;
   const grid = css('--grid'), tx = css('--text-2');
   const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: false } },
     scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
-  charts.livenav && charts.livenav.destroy(); charts.livepnl && charts.livepnl.destroy();
+  charts.livenav && charts.livenav.destroy(); charts.livepnl && charts.livepnl.destroy(); charts.livedd && charts.livedd.destroy(); charts.livepnl = charts.livedd = null;
+  $('#livepnl-box').style.display = LIVEV.pnl ? '' : 'none'; $('#livedd-box').style.display = LIVEV.dd ? '' : 'none';
   charts.livenav = new Chart($('#livenav'), { type: 'line', data: { labels, datasets: [{ data: nav, borderColor: css('--long'), backgroundColor: css('--long') + '18', fill: false, borderWidth: 2, pointRadius: P.length < 40 ? 2 : 0, pointHoverRadius: 4 }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `净值 ${(+c.raw).toFixed(5)}（${pct(c.raw - 1, 3)}）· 权益 ${P[c.dataIndex][2].toFixed(2)}U` } } } } });
   const col = css('--long');
-  charts.livepnl = new Chart($('#livepnl'), { type: 'line', data: { labels, datasets: [{ data: pnl, borderColor: col, backgroundColor: col + '22', fill: 'origin', borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
+  if (LIVEV.pnl) charts.livepnl = new Chart($('#livepnl'), { type: 'line', data: { labels, datasets: [{ data: pnl, borderColor: col, backgroundColor: col + '22', fill: 'origin', borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `累计盈亏 ${(c.raw >= 0 ? '+' : '') + (+c.raw).toFixed(3)}U` } } },
       scales: { ...base0.scales, y: { ...base0.scales.y, ticks: { color: tx, callback: v => v + 'U' } } } } });
+  if (LIVEV.dd) charts.livedd = new Chart($('#livedd'), { type: 'line', data: { labels, datasets: [{ data: ddv, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: 'origin', borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
+    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `回撤 ${(+c.raw).toFixed(3)}%（约 ${P[c.dataIndex][5].toFixed(2)}U）` } } },
+      scales: { ...base0.scales, y: { ...base0.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
   document.querySelectorAll('#lrange button').forEach(b => b.onclick = () => {
-    document.querySelectorAll('#lrange button').forEach(x => x.classList.toggle('on', x === b)); LRANGE = b.dataset.l; drawLiveChart();
+    document.querySelectorAll('#lrange button').forEach(x => x.classList.toggle('on', x === b)); LIVEV.range = b.dataset.l; LIVEV.from = LIVEV.to = null; drawLiveChart();
   });
+  document.querySelectorAll('#lstep button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#lstep button').forEach(x => x.classList.toggle('on', x === b)); LIVEV.step = +b.dataset.s; drawLiveChart();
+  });
+  const onDate = () => { LIVEV.from = fromLocalUTC($('#lfrom').value); LIVEV.to = fromLocalUTC($('#lto').value); LIVEV.range = null; document.querySelectorAll('#lrange button').forEach(x => x.classList.remove('on')); drawLiveChart(); };
+  $('#lfrom').onchange = onDate; $('#lto').onchange = onDate;
+  $('#lreset').onclick = () => { LIVEV.step = 0; document.querySelectorAll('#lstep button').forEach(x => x.classList.toggle('on', x.dataset.s === '0')); $('#lrange button[data-l="all"]').click(); };
+  const saveL = () => { try { localStorage.setItem('v6_live_chart_opts', JSON.stringify({ pnl: LIVEV.pnl, dd: LIVEV.dd })); } catch (e) {} };
+  $('#lshow-pnl').checked = LIVEV.pnl; $('#lshow-dd').checked = LIVEV.dd;
+  $('#lshow-pnl').onchange = e => { LIVEV.pnl = e.target.checked; saveL(); drawLiveChart(); };
+  $('#lshow-dd').onchange = e => { LIVEV.dd = e.target.checked; saveL(); drawLiveChart(); };
 }
 
 // ============================================================== site 2.0: tabs, status, risk, timeline, attribution, orders, perf
