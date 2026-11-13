@@ -945,8 +945,9 @@ function drawStatus() {
   const h = S.health || {};
   L.push(['对账', h.status === 'ok' && h.reconciled ? 'g' : 'r', h.status === 'ok' ? '正常' : (h.status || '未知'), `启动对账 ${h.last_reconcile_at_utc ? bj(h.last_reconcile_at_utc) : '—'}；Nautilus 之后持续对账；${(h.reasons || []).join('，') || '无异常'}`]);
   const dv = Object.entries(S.deviation || {}), bad = dv.filter(([, d]) => d.lots > 1.01), since = S.deviation_since || {};
-  const devState = !dv.length ? 'n' : !bad.length ? 'g' : bad.some(([k]) => ageS(since[k]) > 900) && !(S.jobs || []).length ? 'r' : 'y';
-  L.push(['持仓对目标', devState, !dv.length ? '—' : !bad.length ? '一致' : `${bad.length} 个币偏离`, dv.map(([k, d]) => `${k} 持仓 ${d.pos} / 目标 ${d.target}（${d.lots} 手）`).join('；') + ((S.jobs || []).length ? `；${S.jobs.length} 个挂单任务进行中` : '')]);
+  const small = new Set(['below_min_notional', 'below_min_no_flip']), actionable = bad.filter(([, d]) => !small.has(d.reason_code));
+  const devState = !dv.length ? 'n' : !bad.length ? 'g' : actionable.some(([k]) => ageS(since[k]) > 900) && !(S.jobs || []).length ? 'r' : 'y';
+  L.push(['持仓对目标', devState, !dv.length ? '—' : !bad.length ? '一致' : !actionable.length ? '小额残差待累计' : `${bad.length} 个币偏离`, dv.map(([k, d]) => `${k} 持仓 ${d.pos} / 目标 ${d.target}（${d.lots} 手）${d.reason ? '：' + d.reason : ''}`).join('；') + ((S.jobs || []).length ? `；${S.jobs.length} 个挂单任务进行中` : '')]);
   const dl = S.daily_loss, warn = S.daily_loss_warn || 20, stop = S.daily_loss_stop || 30;
   L.push(['单日止损', S.halted ? 'r' : dl != null && dl >= warn ? 'y' : 'g', S.halted ? '已熔断' : dl == null ? '—' : `今日 ${uu(-dl)}`, `北京 08:00 起亏损 ${dl == null ? '—' : dl.toFixed(2)}U；${warn}U 黄灯，${stop}U 熔断（熔断只禁止加仓，不平仓，次日 08:00 解除）`]);
   const freshness = feedFreshness();
@@ -955,7 +956,7 @@ function drawStatus() {
   const act = A.filter(a => a.active), errs = act.filter(a => a.level === 'error'), warns = act.filter(a => a.level === 'warn');
   const resolved = A.filter(a => !a.active && a.level !== 'info').length;
   L.push(['告警', errs.length ? 'r' : warns.length ? 'y' : 'g', errs.length ? `${errs.length} 项错误进行中` : warns.length ? `${warns.length} 项提示进行中` : '无进行中',
-    (act.length ? '进行中：' + act.map(a => `${a.msg}（自 ${bj(a.first).slice(11)}）`).join('；') + '。' : '当前没有进行中的告警。') + (resolved ? ` 最近 24 小时已恢复 ${resolved} 项，见"风险"页。` : '')]);
+    (act.length ? '进行中：' + act.map(a => `${a.msg}${a.reason ? '；' + a.reason : ''}（自 ${bj(a.first).slice(11)}）`).join('；') + '。' : '当前没有进行中的告警。') + (resolved ? ` 最近 24 小时已恢复 ${resolved} 项，见"风险"页。` : '')]);
   $('#status-time').textContent = `更新于 ${bj(FEED?.generated_at_utc)}`;
   $('#lights').innerHTML = L.map(([k, c, v, d], i) => `<button class="light" data-i="${i}" title="${esc(d)}"><span class="dot ${c}"></span><span><div class="k">${k}</div><div class="v">${esc(v)}</div></span></button>`).join('');
   document.querySelectorAll('#lights .light').forEach(b => b.onclick = () => { $('#light-detail').textContent = L[+b.dataset.i][0] + '：' + L[+b.dataset.i][3]; });
@@ -996,7 +997,7 @@ function drawRisk() {
      fade.map(([k, f]) => `<tr><td>FADE</td><td>${k}</td><td>持仓 ${f.open} · 止损价 ${f.stop_price ?? '—'} · 止损单 ${f.stop_order ? '已挂' : '无'}${f.triggered_at ? ' · 已触发' : ''}</td></tr>`).join('') || '<tr><td colspan="3">无</td></tr>');
   const A = FEED?.alerts || [];
   const src = { watchdog: '看门狗', executor: '执行器', golive: '自动上线' };
-  $('#risk-alerts').innerHTML = '<tr><th>状态</th><th>级别</th><th>首次 → 最近（北京）</th><th>次数</th><th>来源</th><th>内容</th></tr>' + (A.map(a => `<tr><td><span class="badge ${a.active ? (a.level === 'error' ? 'r' : 'y') : a.level === 'info' ? '' : 'g'}">${a.active ? '进行中' : a.level === 'info' ? '信息' : '已恢复'}</span></td><td>${a.level === 'error' ? '错误' : a.level === 'warn' ? '提示' : '信息'}</td><td>${bj(a.first).slice(5)}${a.count > 1 ? ' → ' + bj(a.last).slice(11) : ''}</td><td>${a.count}</td><td>${src[a.source] || a.source}</td><td>${esc(a.msg)}</td></tr>`).join('') || '<tr><td colspan="6">无</td></tr>');
+  $('#risk-alerts').innerHTML = '<tr><th>状态</th><th>级别</th><th>首次 → 最近（北京）</th><th>次数</th><th>来源</th><th>内容</th></tr>' + (A.map(a => `<tr><td><span class="badge ${a.active ? (a.level === 'error' ? 'r' : 'y') : a.level === 'info' ? '' : 'g'}">${a.active ? '进行中' : a.level === 'info' ? '信息' : '已恢复'}</span></td><td>${a.level === 'error' ? '错误' : a.level === 'warn' ? '提示' : '信息'}</td><td>${bj(a.first).slice(5)}${a.count > 1 ? ' → ' + bj(a.last).slice(11) : ''}</td><td>${a.count}</td><td>${src[a.source] || a.source}</td><td style="min-width:240px;white-space:normal">${esc(a.msg)}${a.reason ? '<div class="note">' + esc(a.reason) + '</div>' : ''}</td></tr>`).join('') || '<tr><td colspan="6">无</td></tr>');
 }
 function drawAttrib() {
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
