@@ -285,7 +285,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         </div>
       </div>
       <div class="status" id="feed-status" role="status"></div>
-      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><span id="live-legend" hidden><i style="background:var(--long)"></i>实盘（各阶段盈亏 ÷ 当时的下单基数，已剔除出入金）</span></div>
+      <div class="legend"><span><i style="background:var(--paper)"></i>纸面模型（日线 + 盘中分钟）</span><label id="live-legend" hidden style="cursor:pointer"><input type="checkbox" id="tshow-live" checked style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（各阶段盈亏 ÷ 当时的下单基数，已剔除出入金）</label></div>
       <div class="chart"><canvas id="track"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">回撤（相对所选区间内高点）</div>
       <div class="chart small"><canvas id="trackdd"></canvas></div>
@@ -726,7 +726,8 @@ function dailyEquity() {             // same convention as drawNav('all'): first
   return out;
 }
 // Tracking chart view state: preset range or custom [from, to] (ms, UTC), and sampling step in seconds (0 = every point).
-const TRACK = { range: '1w', from: null, to: null, step: 0 };
+const TRACK = { range: '1w', from: null, to: null, step: 0, live: true };
+try { const o = JSON.parse(localStorage.getItem('v6_track_opts') || '{}'); if (typeof o.live === 'boolean') TRACK.live = o.live; } catch (e) {}
 const fromLocalUTC = v => { if (!v) return null; const t = Date.parse(v + (v.length === 16 ? ':00' : '') + '+08:00'); return Number.isFinite(t) ? t : null; };   // inputs are Beijing time
 const toLocalUTC = t => new Date(t + 288e5).toISOString().slice(0, 16);
 // Keep the last observation of each UTC bucket (bucket close), so a 4 h sample is the value at the end of each 4 h block.
@@ -766,12 +767,14 @@ function drawTrack() {
   $('#tfrom').min = $('#tto').min = toLocalUTC(baseRow[0]); $('#tfrom').max = $('#tto').max = toLocalUTC(now);
   // The point just before the window anchors the first value; the window end is inclusive.
   const inWin = a => { const b = a.filter(x => x[0] <= to); const k = b.findIndex(x => x[0] >= from); return k < 0 ? b.slice(-1) : b.slice(Math.max(0, k - 1)); };
-  const P = sample(inWin(pts), TRACK.step), L = sample(inWin(live), TRACK.step), R = sample(inWin(rounded), TRACK.step);
+  const L0 = sample(inWin(live), TRACK.step), L = TRACK.live ? L0 : [];          // live line can be switched off in the legend
+  const P = sample(inWin(pts), TRACK.step), R = sample(inWin(rounded), TRACK.step);
   const times = [...new Set([...P, ...L, ...R].map(x => x[0]))].sort((a, b) => a - b);
   const xy = a => a.map(x => ({ x: x[0], y: x[1] }));
   const pv = xy(P), lv = xy(L), rv = xy(R);
   let peak = -Infinity; const dd = P.map(x => { peak = Math.max(peak, x[1]); return { x: x[0], y: (x[1] / peak - 1) * 100 }; });
-  $('#live-legend').hidden = !L.length;
+  $('#live-legend').hidden = !L0.length; $('#tshow-live').checked = TRACK.live;
+  $('#tshow-live').onchange = e => { TRACK.live = e.target.checked; try { localStorage.setItem('v6_track_opts', JSON.stringify({ live: TRACK.live })); } catch (x) {} drawTrack(); };
   const grid = css('--grid'), tx = css('--text-2');
   // Real time axis: 5-minute history and 1-minute recent points keep their true spacing, so slow moves do not look like cliffs.
   const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'nearest', axis: 'x', intersect: false }, plugins: { legend: { display: false } },
