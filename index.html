@@ -744,11 +744,11 @@ const ITERS = () => FEED?.sizing?.iterations || DATA?.iterations || [];
 const KEELF = () => DATA?.positions?.keel || null;           // today's KEEL factors: s, book_mult, TR-1 leg multipliers
 const iterLine = { id: 'iterLine', afterDatasetsDraw(c, _a, o) {
   if (!o || !o.at || !o.at.length || !c.scales.x || !c.scales.y) return;
+  // A small dot on the x axis (user 2026-11-14: a dashed line was too prominent and covered the curves).
   const x = c.scales.x, y = c.scales.y, g = c.ctx; g.save();
-  g.strokeStyle = css('--accent'); g.setLineDash([4, 3]); g.lineWidth = 1.2; g.fillStyle = css('--text-2'); g.font = '11px sans-serif';
+  g.fillStyle = css('--accent'); g.strokeStyle = css('--surface') || '#fff'; g.lineWidth = 1;
   o.at.forEach(v => { const px = x.getPixelForValue(v); if (!Number.isFinite(px) || px < x.left - 1 || px > x.right + 1) return;
-    g.beginPath(); g.moveTo(px, y.top); g.lineTo(px, y.bottom); g.stroke();
-    g.fillText(o.text || '策略迭代', Math.max(x.left + 2, Math.min(px + 4, x.right - 70)), y.top + 12); });
+    g.beginPath(); g.arc(px, y.bottom - 3, 3.5, 0, 2 * Math.PI); g.fill(); g.stroke(); });
   g.restore(); } };
 if (window.Chart && Chart.register) Chart.register(iterLine);
 const iterText = () => ITERS().length ? '迭代：v6 → KEEL' : '';
