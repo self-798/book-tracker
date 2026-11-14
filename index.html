@@ -759,8 +759,17 @@ function drawTrack() {
   pts.unshift([baseRow[0], 1, 'd']);
   const curve = FEED?.model_curve?.points || [];
   // Minute/5-minute points replace the daily points they cover; daily points stay only before the first intraday point.
-  const mins = curve.map(c => [Date.parse(c[0]), c[1] / base, 'm']).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]));
-  if (mins.length) { const t0 = Math.min(...mins.map(x => x[0])); pts = pts.filter(x => x[0] < t0).concat(mins); }
+  // The minute curve stores absolute model NAV levels; since 2026-11-14 the daily line is KEEL CF while older minute rows are v6
+  // (different cumulative level). Anchor the minute curve at its first point onto the daily line instead of dividing by the daily
+  // base, so only its own moves are shown and there is no level jump at the start.
+  const raw = curve.map(c => [Date.parse(c[0]), +c[1]]).filter(x => Number.isFinite(x[0]) && Number.isFinite(x[1]) && x[1] > 0).sort((a, b) => a[0] - b[0]);
+  let mins = [];
+  if (raw.length) {
+    const t0 = raw[0][0], anchor = [...pts].reverse().find(x => x[0] <= t0) || pts[0];
+    const k = anchor[1] / raw[0][1];
+    mins = raw.map(x => [x[0], x[1] * k, 'm']);
+    pts = pts.filter(x => x[0] < t0).concat(mins);
+  }
   pts.sort((a, b) => a[0] - b[0]);
   const bfUntil = Date.parse(FEED?.model_curve?.backfill_until || '');
   // Account curves start at 1 on their own first day; re-base them onto the paper line at that moment so the lines are comparable.
