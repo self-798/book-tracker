@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>三币账本跟踪</title>
+<title>KEEL 龙骨 · 三币账本跟踪</title>
 <style>
 :root {
   color-scheme: light;
@@ -98,7 +98,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
 <body>
 <div class="wrap">
   <div id="gate" class="card">
-    <h1>三币账本跟踪</h1>
+    <h1>KEEL 龙骨 · 三币账本跟踪</h1>
     <p class="sub">输入访问密钥查看净值与仓位。</p>
     <form id="f">
       <input id="pw" type="password" autocomplete="current-password" placeholder="访问密钥" autofocus>
@@ -111,7 +111,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
   <div id="app">
     <div class="row" style="align-items:flex-end">
       <div>
-        <h1>三币账本 v6 · 跟踪</h1>
+        <h1>KEEL 龙骨 · 跟踪</h1>
         <div class="sub" id="meta"></div>
         <div class="status" id="refresh-status" role="status"></div>
       </div>
@@ -208,6 +208,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       </div>
       <div class="sub" id="perf-meta"></div>
       <div class="kv" id="perf-kv"></div>
+      <div class="note" id="perf-seg"></div>
       <div id="perf-full">
         <div class="sub" style="margin:14px 0 4px">滚动夏普（90 天 / 180 天，每周一点）</div>
         <div class="chart small"><canvas id="rollsr"></canvas></div>
@@ -392,7 +393,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
 
     <footer>
       策略目标仓位为占策略净值的比例，负数为做空；BTC/ETH/BNB 永续合约。模型曲线来自回测与按日纸面记录，账户区展示接入后的模拟或实盘账户事实。回测规则是 2026 年 10 月看过全部历史后定的，属于样本内；纸面日收益首次记录后不再改动。仅供朋友间交流，不构成投资建议。
-    </footer>
+     2026-11-14 起实盘为 KEEL CF（v6 + 每笔恒定风险 + 相关性降仓，账户回撤 35% 硬止损），其规则同样在看过历史后选定，样本外与纸面仍在验证中。</footer>
   </div>
 </div>
 
@@ -549,13 +550,14 @@ const since = (d) => DATA.nav.filter(x => x[0] >= d).map(x => x[1]);
 
 function render() {
   const N = DATA.nav, last = N[N.length - 1][0];
-  $('#meta').textContent = `数据截至 ${DATA.data_end}（UTC）· 最近更新 ${bj(String(DATA.updated).replace(' UTC', 'Z').replace(' ', 'T'))}（北京）· 纸面跟踪自 ${DATA.paper_start}，v6 冻结于 ${DATA.v6_freeze}`;
+  $('#meta').textContent = `数据截至 ${DATA.data_end}（UTC）· 最近更新 ${bj(String(DATA.updated).replace(' UTC', 'Z').replace(' ', 'T'))}（北京）· 纸面跟踪自 ${DATA.paper_start}${ITERS().length ? `，${ITERS()[0].t.slice(0, 10)} 起实盘为 KEEL CF` : ''}，v6 冻结于 ${DATA.v6_freeze}`;
   const ytd = since(last.slice(0, 4) + '-01-01');
   const d30 = N.slice(-30).map(x => x[1]);
   const bt = N.filter(x => x[2] === 'bt').map(x => x[1]), sbt = stats(bt);
   const tiles = [
     ['纸面以来', stats(since(DATA.paper_start)).ret, `${since(DATA.paper_start).length} 天`],
-    ['v6 冻结以来', stats(since(DATA.v6_freeze)).ret, `${since(DATA.v6_freeze).length} 天`],
+    ...(ITERS().length ? [['KEEL 上线以来', stats(since(ITERS()[0].t.slice(0, 10))).ret, `${since(ITERS()[0].t.slice(0, 10)).length} 天（${ITERS()[0].t.slice(0, 10)} 起）`]]
+                       : [['v6 冻结以来', stats(since(DATA.v6_freeze)).ret, `${since(DATA.v6_freeze).length} 天`]]),
     ['近 30 天', stats(d30).ret, `回撤 ${pct(stats(d30).mdd)}`],
     ['今年以来', stats(ytd).ret, `夏普 ${stats(ytd).sr.toFixed(2)}`],
     ['回测年化', sbt.cagr, `夏普 ${sbt.sr.toFixed(2)} · 最大回撤 ${pct(sbt.mdd, 1)}`],
@@ -582,7 +584,7 @@ function render() {
   };
   $('#tfrom').onchange = onDate; $('#tto').onchange = onDate;
   $('#treset').onclick = () => { TRACK.step = 0; document.querySelectorAll('#tstep button').forEach(x => x.classList.toggle('on', x.dataset.s === '0')); $('#trange button[data-t="1w"]').click(); };
-  $('#navnote').textContent = DATA.paper_seeded_until ? `纸面跟踪 ${DATA.paper_start} 到 ${DATA.paper_seeded_until} 的日收益是网站建立时（2026-11-04）补记的，之后按日首次记录。此曲线为模型收益，未代表模拟撮合或实盘账户收益。` : '此曲线为模型收益，未代表模拟撮合或实盘账户收益。';
+  $('#navnote').textContent = DATA.paper_seeded_until ? `纸面跟踪 ${DATA.paper_start} 到 ${DATA.paper_seeded_until} 的日收益是${DATA.strategy === 'KEEL CF' ? '切换到 KEEL CF 时（2026-11-14）按冻结规则回放补记' : '网站建立时（2026-11-04）补记'}的，之后按日首次记录。此曲线为模型收益，未代表模拟撮合或实盘账户收益。` : '此曲线为模型收益，未代表模拟撮合或实盘账户收益。';
 }
 
 function runtimeNumber(value, digits = 4) {
@@ -634,7 +636,7 @@ function drawIntraday() {
   const time = Date.parse(model.asof_utc);
   const age = (Date.now() - time) / 1000;
   const stale = !Number.isFinite(age) || age < -30 || age > 300 || model.status === 'stale';
-  status.textContent = `${labels[stale ? 'stale' : model.status] || '估算状态未知'} · ${coverage.complete_book === true ? '覆盖完整 v6' : '仅覆盖部分策略'}${coverage.complete_book === true && !complete ? ' · 暂无法连接完整日净值' : ''}${stale ? ' · 显示最后一次快照，非此刻持仓' : ''}`;
+  status.textContent = `${labels[stale ? 'stale' : model.status] || '估算状态未知'} · ${coverage.complete_book === true ? '覆盖完整策略' : '仅覆盖部分策略'}${coverage.complete_book === true && !complete ? ' · 暂无法连接完整日净值' : ''}${stale ? ' · 显示最后一次快照，非此刻持仓' : ''}`;
   status.classList.toggle('warn', !complete || stale);
   const beijing = Number.isFinite(time) ? new Date(time + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 16) + ' 北京时间' : '—';
   meta.textContent = `UTC 交易日 ${runtimeText(model.trade_day_utc)} · 估值时刻 ${beijing}`;
@@ -671,7 +673,7 @@ function drawRuntime() {
   if (!snapshot || snapshot.mode !== runtimeMode || !snapshot.account) {
     status.textContent = rejected ? `${modeLabel}账户快照校验失败` : `${modeLabel}账户尚未接入`;
     status.classList.toggle('warn', rejected);
-    note.textContent = rejected ? '暂无可用账户数据。上方仍为 v6 策略目标与按日模型记录；待收到有效账户快照后恢复显示。' : '后续由 NautilusTrader 提供账户净值、成交和实际持仓；上方仍为 v6 策略目标与按日模型记录。';
+    note.textContent = rejected ? '暂无可用账户数据。上方仍为策略目标与按日模型记录；待收到有效账户快照后恢复显示。' : '后续由 NautilusTrader 提供账户净值、成交和实际持仓；上方仍为策略目标与按日模型记录。';
     return;
   }
   const h = snapshot.health || {}, account = snapshot.account;
@@ -737,6 +739,19 @@ function sample(a, step) {
   for (const x of a) { const k = Math.floor((x[0] - 1) / ms); if (k === key) out[out.length - 1] = x; else { out.push(x); key = k; } }
   return out;
 }
+// Strategy iterations (user 2026-11-14: "实盘标记一下策略迭代点"): a dashed vertical line on the model / tracking / live charts.
+const ITERS = () => FEED?.sizing?.iterations || DATA?.iterations || [];
+const KEELF = () => DATA?.positions?.keel || null;           // today's KEEL factors: s, book_mult, TR-1 leg multipliers
+const iterLine = { id: 'iterLine', afterDatasetsDraw(c, _a, o) {
+  if (!o || !o.at || !o.at.length || !c.scales.x || !c.scales.y) return;
+  const x = c.scales.x, y = c.scales.y, g = c.ctx; g.save();
+  g.strokeStyle = css('--accent'); g.setLineDash([4, 3]); g.lineWidth = 1.2; g.fillStyle = css('--text-2'); g.font = '11px sans-serif';
+  o.at.forEach(v => { const px = x.getPixelForValue(v); if (!Number.isFinite(px) || px < x.left - 1 || px > x.right + 1) return;
+    g.beginPath(); g.moveTo(px, y.top); g.lineTo(px, y.bottom); g.stroke();
+    g.fillText(o.text || '策略迭代', Math.max(x.left + 2, Math.min(px + 4, x.right - 70)), y.top + 12); });
+  g.restore(); } };
+if (window.Chart && Chart.register) Chart.register(iterLine);
+const iterText = () => ITERS().length ? '迭代：v6 → KEEL' : '';
 function drawTrack() {
   const E = dailyEquity(), p0 = Date.parse(DATA.paper_start + 'T00:00:00Z');
   const baseRow = [...E].reverse().find(x => x[0] <= p0) || E[0], base = baseRow[1];
@@ -785,7 +800,7 @@ function drawTrack() {
       { label: '纸面模型', data: pv, borderColor: css('--paper'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true },
       { label: '实盘账户权益', data: lv, borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: true },
       { label: '模拟账户权益', data: rv, borderColor: css('--nav'), borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4, spanGaps: true }] },
-    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { title: ttl, label: c => `${c.dataset.label} ${c.parsed.y.toFixed(5)}（${pct(c.parsed.y - 1, 3)}）` } } } } });
+    options: { ...base0, plugins: { ...base0.plugins, iterLine: { at: ITERS().map(i => Date.parse(i.t)), text: iterText() }, tooltip: { callbacks: { title: ttl, label: c => `${c.dataset.label} ${c.parsed.y.toFixed(5)}（${pct(c.parsed.y - 1, 3)}）` } } } } });
   charts.trackdd = new Chart($('#trackdd'), { type: 'line', data: { datasets: [{ label: '回撤', data: dd, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: true, borderWidth: 1.5, pointRadius: 0, spanGaps: true }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { title: ttl, label: c => `回撤 ${c.parsed.y.toFixed(3)}%` } } },
       scales: { ...base0.scales, y: { ...base0.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
@@ -827,6 +842,7 @@ function drawNav(r) {
     plugins: { legend: { display: false } },
     scales: { x: { ticks: { color: tx, maxTicksLimit: 8, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx }, grid: { color: grid } } } };
   charts.nav && charts.nav.destroy(); charts.dd && charts.dd.destroy();
+  base.plugins.iterLine = { at: ITERS().map(i => labels.findIndex(l => l >= i.t.slice(0, 10))).filter(k => k > 0), text: iterText() };
   charts.nav = new Chart($('#nav'), { type: 'line', data: { labels, datasets: [
       { label: '回测', data: bt, borderColor: css('--nav'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, spanGaps: false },
       { label: '纸面', data: pp, borderColor: css('--paper'), borderWidth: 2.5, pointRadius: r === 'paper' ? 3 : 0, pointHoverRadius: 5, spanGaps: false },
@@ -843,16 +859,27 @@ function barCell(v, maxAbs) {
   const color = v >= 0 ? 'var(--long)' : 'var(--short)';
   return `<div class="bar"><div class="mid"></div><span style="background:${color};${v >= 0 ? 'left:50%' : 'right:50%'};width:${w}%"></span></div>`;
 }
+// v6 targets -> executed targets with today's KEEL factors (by_leg x TR-1 multiplier x book_mult; CTA 4H and FADE00 x book_mult).
+function KELF_apply(p, C) {
+  const k = KELF(); const on = !!(k && k.day === DATA.target_day); const bm = on ? +k.book_mult : 1;
+  const lm = (leg, c) => on && k.leg_mult?.[leg] && k.leg_mult[leg][c] != null && (+p.by_leg?.[leg]?.[c] || 0) !== 0 ? +k.leg_mult[leg][c] : 1;
+  const by_leg = Object.fromEntries(Object.entries(p.by_leg || {}).map(([leg, v]) => [leg, Object.fromEntries(C.map(c => [c, v[c] == null ? v[c] : +v[c] * lm(leg, c) * bm]))]));
+  const daily = on ? Object.fromEntries(C.map(c => [c, Object.values(by_leg).reduce((s, v) => s + (+v[c] || 0), 0)])) : p.daily;
+  const cta4h = Object.fromEntries(C.map(c => [c, (+p.cta4h?.[c] || 0) * bm]));
+  return { on, s: on ? k.s : 1, bm, by_leg, daily, cta4h };
+}
+const KELF = KEELF;
 function drawPositions() {
   const p = DATA.positions, C = ['BTC', 'ETH', 'BNB'];
   const utcDay = Date.parse(`${DATA.target_day}T00:00:00Z`);
   const beijingDay = Number.isFinite(utcDay) ? new Date(utcDay + 8 * 3600000).toISOString().slice(0, 10) : DATA.target_day;
   $('#tday').textContent = `目标日 ${DATA.target_day}（UTC）· 北京 ${beijingDay} 08:00 起`;
-  const tot = C.map(c => (p.daily[c] || 0) + (p.cta4h[c] || 0)), mx = Math.max(0.05, ...tot.map(Math.abs));
+  const K = KELF_apply(p, C);
+  const tot = C.map(c => (K.daily[c] || 0) + (K.cta4h[c] || 0)), mx = Math.max(0.05, ...tot.map(Math.abs));
   $('#postab').innerHTML = `<tr><th>币种</th><th>日线各腿</th><th>CTA 4H（首根）</th><th>合计</th><th>方向</th><th style="text-align:left">空 ← → 多</th></tr>` +
-    C.map((c, i) => `<tr><td>${c}</td><td>${pct(p.daily[c])}</td><td>${pct(p.cta4h[c])}</td><td><b>${pct(tot[i])}</b></td><td>${tot[i] > 0.0005 ? '多' : tot[i] < -0.0005 ? '空' : '平'}</td><td>${barCell(tot[i], mx)}</td></tr>`).join('');
-  $('#posnote').textContent = `日频以 UTC 00:00（北京时间 08:00）为新交易日起点，新目标在完整行情和初始化就绪后发布。CTA 4H 规则在北京时间 00:00、04:00、08:00、12:00、16:00、20:00 决策；此表只显示目标日第一根 4H 目标，盘中重建快照见上方模型估算。FADE00 规则在北京时间 08:30 判断：若开盘 30 分钟涨跌超过前 20 天 1σ 就反向进场，12:00 平仓；三个币合计规模 ${pct(p.fade00_size, 1)} 策略净值（每币 ${pct(p.fade00_size / 3, 1)}）。`;
-  const legs = Object.entries(p.by_leg || {});
+    C.map((c, i) => `<tr><td>${c}</td><td>${pct(K.daily[c])}</td><td>${pct(K.cta4h[c])}</td><td><b>${pct(tot[i])}</b></td><td>${tot[i] > 0.0005 ? '多' : tot[i] < -0.0005 ? '空' : '平'}</td><td>${barCell(tot[i], mx)}</td></tr>`).join('');
+  $('#posnote').textContent = `日频以 UTC 00:00（北京时间 08:00）为新交易日起点，新目标在完整行情和初始化就绪后发布。CTA 4H 规则在北京时间 00:00、04:00、08:00、12:00、16:00、20:00 决策；此表只显示目标日第一根 4H 目标，盘中重建快照见上方模型估算。FADE00 规则在北京时间 08:30 判断：若开盘 30 分钟涨跌超过前 20 天 1σ 就反向进场，12:00 平仓；三个币合计规模 ${pct(p.fade00_size * K.bm, 1)} 策略净值（每币 ${pct(p.fade00_size * K.bm / 3, 1)}）。${K.on ? `以上为执行目标：已按 KEEL 系数折算（降仓系数 ${(+K.s).toFixed(3)}，整体 ×${(+K.bm).toFixed(4)}；RSI2 / DON / CTA_1D 另乘每笔恒定风险乘数）。` : ''}`;
+  const legs = Object.entries(K.by_leg || {});
   const cell = v => `<td>${v == null || !Number.isFinite(+v) ? '—' : pct(+v)}</td>`;
   const sec = t => `<tr><td colspan="${C.length + 1}" class="sub" style="text-align:left;padding-top:10px"><b>${t}</b></td></tr>`;
   // Intraday sleeves (and the live total) come from the real-time model replay: current position weight per sleeve.
@@ -867,8 +894,8 @@ function drawPositions() {
   $('#legtab').innerHTML = `<tr><th>腿</th>${C.map(c => `<th>${c}</th>`).join('')}</tr>` +
     sec('日频腿（UTC 00:00 目标）') +
     legs.map(([k, v]) => `<tr><td>${k}</td>${C.map(c => cell(v[c])).join('')}</tr>`).join('') +
-    `<tr><td>CTA 4H（首根 4H）</td>${C.map(c => cell(p.cta4h?.[c])).join('')}</tr>` +
-    `<tr><td><b>日初合计</b></td>${C.map(c => cell(daySum[c] + (+p.cta4h?.[c] || 0))).join('')}</tr>` +
+    `<tr><td>CTA 4H（首根 4H）</td>${C.map(c => cell(K.cta4h?.[c])).join('')}</tr>` +
+    `<tr><td><b>日初合计</b></td>${C.map(c => cell(daySum[c] + (+K.cta4h?.[c] || 0))).join('')}</tr>` +
     (Object.keys(live).length ? sec(`盘中实时（模型重放，${asof ? utcLabel(Date.parse(asof)) + ' 北京' : ''}）`) +
       ['CTA_4H', 'T3', 'T4', 'FADE00'].map(k => `<tr><td>${{ CTA_4H: 'CTA 4H（当前 4H）', T3: 'T3 周突破', T4: 'T4 收缩突破', FADE00: 'FADE00 开盘反转' }[k]}</td>${C.map(c => cell(live[k]?.[c])).join('')}</tr>`).join('') +
       `<tr><td><b>当前合计（全部腿）</b></td>${C.map(c => cell(live.__total?.[c])).join('')}</tr>` : '');
@@ -931,7 +958,7 @@ function drawLiveChart() {
   charts.livenav && charts.livenav.destroy(); charts.livepnl && charts.livepnl.destroy(); charts.livedd && charts.livedd.destroy(); charts.livepnl = charts.livedd = null;
   $('#livepnl-box').style.display = LIVEV.pnl ? '' : 'none'; $('#livedd-box').style.display = LIVEV.dd ? '' : 'none';
   charts.livenav = new Chart($('#livenav'), { type: 'line', data: { labels, datasets: [{ data: nav, borderColor: css('--long'), backgroundColor: css('--long') + '18', fill: false, borderWidth: 2, pointRadius: P.length < 40 ? 2 : 0, pointHoverRadius: 4 }] },
-    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `净值 ${(+c.raw).toFixed(5)}（${pct(c.raw - 1, 3)}）· 权益 ${P[c.dataIndex][2].toFixed(2)}U` } } } } });
+    options: { ...base0, plugins: { ...base0.plugins, iterLine: { at: ITERS().map(i => P.findIndex(p => p[0] >= Date.parse(i.t))).filter(k => k > 0), text: iterText() }, tooltip: { callbacks: { label: c => `净值 ${(+c.raw).toFixed(5)}（${pct(c.raw - 1, 3)}）· 权益 ${P[c.dataIndex][2].toFixed(2)}U` } } } } });
   const col = css('--long');
   if (LIVEV.pnl) charts.livepnl = new Chart($('#livepnl'), { type: 'line', data: { labels, datasets: [{ data: pnl, borderColor: col, backgroundColor: col + '22', fill: 'origin', borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `累计盈亏 ${(c.raw >= 0 ? '+' : '') + (+c.raw).toFixed(3)}U` } } },
@@ -994,6 +1021,14 @@ function drawStatus() {
   L.push(['持仓对目标', devState, !dv.length ? '—' : !bad.length ? '一致' : !actionable.length ? '小额残差待累计' : `${bad.length} 个币偏离`, dv.map(([k, d]) => `${k} 持仓 ${d.pos} / 目标 ${d.target}（${d.lots} 手）${d.reason ? '：' + d.reason : ''}`).join('；') + ((S.jobs || []).length ? `；${S.jobs.length} 个挂单任务进行中` : '')]);
   const dl = S.daily_loss, warn = S.daily_loss_warn || 20, stop = S.daily_loss_stop || 30;
   L.push(['单日止损', S.halted ? 'r' : dl != null && dl >= warn ? 'y' : 'g', S.halted ? '已熔断' : dl == null ? '—' : `今日 ${uu(-dl)}`, `北京 08:00 起亏损 ${dl == null ? '—' : dl.toFixed(2)}U；${warn}U 黄灯，${stop}U 熔断（熔断只禁止加仓，不平仓，次日 08:00 解除）`]);
+  const RK = FEED?.risk || {}, DDv = RK.drawdown, KL = RK.keel, Z = SZ();
+  if (Z.dd_stop) L.push(['账户回撤', !DDv ? 'n' : DDv.latched ? 'r' : DDv.dd <= -0.7 * Z.dd_stop ? 'y' : 'g', !DDv ? '—' : DDv.latched ? '已触发止损' : pct(Math.min(0, DDv.dd ?? 0), 2),
+    `单位净值相对历史高点（出入金不影响）；${(Z.dd_stop * 100).toFixed(0)}% 硬止损：触发即全部平仓并暂停，人工复核后恢复；70% 处黄灯${Z.dd_tier?.enabled ? `；回撤 ${(Z.dd_tier.trigger * 100).toFixed(0)}% 降到 ${Z.dd_tier.k_low} 倍` : ''}`]);
+  if (Z.keel_enabled || KL) L.push(['KEEL', !KL ? 'n' : KL.status === 'ok' ? 'g' : 'y', !KL ? '—' : KL.status === 'ok' ? `降仓系数 ${(+KL.s).toFixed(3)}` : '退回 v6',
+    !KL ? '目标未带 KEEL 字段' : `${KL.version || 'KEEL'}：整体倍数 ${(+KL.book_mult).toFixed(4)}（= 1.1268 × 降仓系数）；状态 ${KL.status}`]);
+  if (Z.band10_paused_until || Z.sizing_mode) L.push(['本金跟随（BAND10）', Z.band10_paused_until && Date.parse(Z.band10_paused_until) > Date.now() ? 'y' : Z.sizing_mode === 'band10' ? 'g' : 'n',
+    Z.band10_paused_until && Date.parse(Z.band10_paused_until) > Date.now() ? `暂停至 ${bj(Z.band10_paused_until)}` : Z.sizing_mode === 'band10' ? '运行中' : '关闭',
+    `权益偏离本金超过 10% 时于北京 07:20 把本金调到权益${Z.min_balance ? `；改本金前要求钱包不低于 ${(+Z.min_balance).toFixed(0)}U（最低余额）` : ''}`]);
   const freshness = feedFreshness();
   L.push(['实时数据', !freshness.valid || freshness.expired ? 'r' : freshness.fresh && FEED_CHANNEL ? 'g' : 'y', freshness.label, `通道 ${FEED_SOURCE || FEED_CHANNEL || '—'}；生成于 ${bj(FEED?.generated_at_utc)}；${fmtAge(freshness.age)}${FEED_CHANNEL ? '' : '；本次通道不可用，保留最后快照'}`]);
   // Only conditions that are still active colour the light; resolved ones are listed as history.
@@ -1123,6 +1158,11 @@ function drawPerf() {
   $('#perf-kv').innerHTML = !m ? '' : [['累计收益', pct(m.total, 2)], ['年化收益', pct(m.cagr, 1)], ['年化波动', pp(m.vol, 1)], ['夏普', f(m.sharpe)], ['Sortino', f(m.sortino)], ['Calmar', f(m.calmar)],
     ['最大回撤', pct(m.mdd, 2)], ['最长回撤', m.mdd_days + ' 天'], ['胜率', pp(m.win, 1)], ['盈亏比', f(m.pl_ratio)], ['最好一天', pct(m.best, 2)], ['最差一天', pct(m.worst, 2)]]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+  const SEGN = ['v6', 'KEEL CF'];
+  $('#perf-seg').innerHTML = PERF_SRC === 'live'
+    ? (B?.segments?.length ? '按策略版本分段（迭代日起算新版本）：' + B.segments.map((g, i) => `<b>${SEGN[i] || '版本 ' + (i + 1)}</b> ${g.start} → ${g.end}（${g.days} 天）累计 ${pct(g.metrics?.total ?? 0, 2)}，最大回撤 ${pct(g.metrics?.mdd ?? 0, 2)}`).join('；') +
+       (ITERS().length ? `。迭代点：${ITERS().map(i => `${bj(i.t)}（北京）${i.label}`).join('；')}` : '') : '')
+    : `模型：${P.strategy || 'v6'}${P.strategy === 'KEEL CF' ? '（回测为样本内参数下的完整历史；纸面自 2026-10-27 起，切换日之前为回放，之后逐日首次记录）' : ''}`;
   const full = B && !B.insufficient && B.rolling_sharpe;
   $('#perf-full').style.display = full ? '' : 'none'; $('#perf-short').style.display = B && !full ? '' : 'none';
   charts.rollsr && charts.rollsr.destroy(); charts.hist && charts.hist.destroy();
