@@ -1031,6 +1031,22 @@ function drawWallet() {
 }
 // Card visibility toggles (per viewer, remembered in this browser only).
 const VIEW_KEY = 'v6_view_hidden';
+// ---- display settings in the address (#v=...) so another computer can open the same view (2026-11-17)
+function viewToHash() {
+  try {
+    const h = JSON.parse(localStorage.getItem(VIEW_KEY) || '[]'), st = localStorage.getItem('v6_strat') || 'KEEL', tab = localStorage.getItem('v6_tab') || 'overview';
+    const v = encodeURIComponent(JSON.stringify({ h, s: st, t: tab }));
+    if (location.hash !== '#v=' + v) history.replaceState(null, '', location.pathname + location.search + '#v=' + v);
+  } catch (e) {}
+}
+(function viewFromHash() {
+  const m = location.hash.match(/^#v=(.+)$/); if (!m) return;
+  try { const o = JSON.parse(decodeURIComponent(m[1]));
+    if (Array.isArray(o.h)) localStorage.setItem(VIEW_KEY, JSON.stringify(o.h));
+    if (o.s === 'KEEL' || o.s === 'TIDE2') localStorage.setItem('v6_strat', o.s);
+    if (typeof o.t === 'string') localStorage.setItem('v6_tab', o.t);
+  } catch (e) {}
+})();
 function applyView() {
   let hidden = []; try { hidden = JSON.parse(localStorage.getItem(VIEW_KEY) || '[]'); } catch (e) {}
   document.querySelectorAll('#viewopts input').forEach(cb => {
@@ -1040,6 +1056,7 @@ function applyView() {
     cb.onchange = () => {
       const h = [...document.querySelectorAll('#viewopts input')].filter(x => !x.checked).map(x => x.dataset.card);
       try { localStorage.setItem(VIEW_KEY, JSON.stringify(h)); } catch (e) {}
+      viewToHash();
       applyView(); if (cb.checked) render();
     };
   });
@@ -1114,7 +1131,7 @@ function applyTab() {
   $('#viewopts').style.display = [...document.querySelectorAll('#viewopts label')].some(l => l.style.display !== 'none') ? '' : 'none';
 }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => {
-  TAB = b.dataset.tab; try { localStorage.setItem('v6_tab', TAB); } catch (e) {}
+  TAB = b.dataset.tab; try { localStorage.setItem('v6_tab', TAB); } catch (e) {} viewToHash();
   if (TAB === 'tide2') setTimeout(() => { try { drawAcctCharts(); } catch (e) { console.error(e); } }, 0);
   applyTab(); if (DATA) render(); window.scrollTo({ top: 0 });
 }));
@@ -1273,6 +1290,7 @@ function drawTide2() {
 }
 // ---- KEEL / TIDE2 strategy view (2026-11-16): same chart functions, TIDE2 data swapped in while they run.
 let STRAT = (() => { try { return localStorage.getItem('v6_strat') === 'TIDE2' ? 'TIDE2' : 'KEEL'; } catch (e) { return 'KEEL'; } })();
+try { TAB = localStorage.getItem('v6_tab') || TAB; } catch (e) {} setTimeout(viewToHash, 0);
 let T2_ACTIVE = false;
 if (STRAT === 'TIDE2') { TRACK.range = 'all'; setTimeout(() => document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === 'all')), 0); }
 const T2_KEEL_ONLY = ['decisions-card', 'attrib-card', 'runtime-card', 'latency-live-card', 'pos-card', 'legs-card',
@@ -1361,7 +1379,7 @@ function stratChrome() {
   applyTab();
 }
 document.getElementById('stratsel').addEventListener('change', e => {
-  STRAT = e.target.value; try { localStorage.setItem('v6_strat', STRAT); } catch (x) {}
+  STRAT = e.target.value; try { localStorage.setItem('v6_strat', STRAT); } catch (x) {} viewToHash();
   TRACK.range = STRAT === 'TIDE2' ? 'all' : '1w'; TRACK.from = TRACK.to = null;
   document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === TRACK.range));
   if (DATA) render(); window.scrollTo({ top: 0 });
