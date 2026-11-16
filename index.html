@@ -205,6 +205,12 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="row"><h2 style="margin:0">账户总览（按策略）</h2><span class="sub" id="acct-meta"></span></div>
       <div class="scroll"><table id="acct-tab"></table></div>
       <div class="note" id="acct-note"></div>
+      <div class="row" style="margin-top:14px"><h3 style="font-size:14px;margin:0">账户余额（每 5 分钟，含未平仓盈亏）</h3>
+        <div class="seg" id="acct-range"><button data-r="1d">1 天</button><button data-r="1w">1 周</button><button data-r="all" class="on">全部</button></div></div>
+      <div style="position:relative;height:240px"><canvas id="acctbal"></canvas></div>
+      <h3 style="font-size:14px;margin:12px 0 6px">分策略累计盈亏（U，实盘以来）</h3>
+      <div style="position:relative;height:200px"><canvas id="acctpnl"></canvas></div>
+      <div class="note" id="acct-chart-note"></div>
     </div>
 
     <div class="card" id="tide2-card" hidden>
@@ -1033,6 +1039,7 @@ function applyTab() {
 }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => {
   TAB = b.dataset.tab; try { localStorage.setItem('v6_tab', TAB); } catch (e) {}
+  if (TAB === 'tide2') setTimeout(() => { try { drawAcctCharts(); } catch (e) { console.error(e); } }, 0);
   applyTab(); if (DATA) render(); window.scrollTo({ top: 0 });
 }));
 const ageS = iso => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? Math.round((Date.now() - t) / 1000) : null; };
@@ -1283,6 +1290,32 @@ document.getElementById('stratsel').addEventListener('change', e => {
   document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === TRACK.range));
   if (DATA) render(); window.scrollTo({ top: 0 });
 });
+let ACCT_RANGE = 'all';
+function drawAcctCharts() {
+  const C = FEED?.account_curve?.points || []; if (!C.length || !window.Chart) return;
+  const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, all: 0 }[ACCT_RANGE];
+  const P = C.map(p => [Date.parse(p[0]), ...p.slice(1)]).filter(p => p[0] >= from);
+  if (!P.length) return;
+  const labels = P.map(p => utcLabel(p[0])), grid = css('--grid'), tx = css('--text-2');
+  const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: true, labels: { color: tx, boxWidth: 12 } } },
+    scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx, callback: v => v + 'U' }, grid: { color: grid } } } };
+  charts.acctbal && charts.acctbal.destroy(); charts.acctpnl && charts.acctpnl.destroy();
+  const t2on = P.some(p => p[3] !== 0);
+  charts.acctbal = new Chart($('#acctbal'), { type: 'line', data: { labels, datasets: [
+      { label: '账户权益（合计）', data: P.map(p => p[1]), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
+      ...(t2on ? [{ label: 'KEEL 权益', data: P.map(p => p[2]), borderColor: css('--paper'), borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 }] : [])] },
+    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `${c.dataset.label} ${(+c.raw).toFixed(2)}U` } } } } });
+  const p0 = P[0];
+  charts.acctpnl = new Chart($('#acctpnl'), { type: 'line', data: { labels, datasets: [
+      { label: '账户合计', data: P.map(p => p[4] - p0[4]), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
+      { label: 'KEEL', data: P.map(p => p[5] - p0[5]), borderColor: css('--paper'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 },
+      { label: 'TIDE2', data: P.map(p => p[3] - p0[3]), borderColor: css('--accent'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
+    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `${c.dataset.label} ${(c.raw >= 0 ? '+' : '') + (+c.raw).toFixed(2)}U` } } } } });
+  $('#acct-chart-note').textContent = `每 5 分钟一点（与"实盘净值与盈亏"同一个钱包快照）。账户权益 = 钱包余额 + 未平仓盈亏，出入金会让这条线跳动；下面的盈亏图已剔除出入金，从所选区间第一个点起算。` +
+    `TIDE2 的盈亏按真实成交分账、按标记价计未平仓，KEEL = 账户 − TIDE2。TIDE2 上线（2026-11-16 23:12 北京）之前账户只有 KEEL。`;
+  document.querySelectorAll('#acct-range button').forEach(b => b.onclick = () => {
+    ACCT_RANGE = b.dataset.r; document.querySelectorAll('#acct-range button').forEach(x => x.classList.toggle('on', x === b)); drawAcctCharts(); });
+}
 function drawAcct() {
   const W = FEED?.live_wallet, T = FEED?.tide2, R = FEED?.risk, S = FEED?.status, L = T?.ledger || {};
   $('#acct-card').hidden = !W; if (!W) return;
@@ -1308,6 +1341,7 @@ function drawAcct() {
   $('#acct-meta').textContent = `钱包快照 ${bj(W.observed_at_utc)}（每 5 分钟）· TIDE2 账本 ${fmtAge(ageS(L.updated_utc))}`;
   $('#acct-note').textContent = `账户只有一个：KEEL 和 TIDE2 共用保证金，交易所只看到两者合并后的净持仓。TIDE2 的盈亏按真实成交分账（TIDE2 页"实盘账本"），KEEL = 账户 − TIDE2，所以 KEEL + TIDE2 = 账户合计。` +
     `TIDE2 的 ${cap2 ?? '—'}U 是记账保证金，只用来算 TIDE2 自己的收益率，没有从账户里划出，KEEL 的本金和杠杆不变。今日从北京 08:00（UTC 00:00）起算。`;
+  if (TAB === 'tide2') drawAcctCharts();
 }
 function drawAttrib() {
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
