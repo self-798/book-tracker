@@ -124,6 +124,11 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <label><input type="checkbox" data-card="livechart-card" checked> 实盘净值与盈亏</label>
       <label><input type="checkbox" data-card="nav-card" checked> 回测净值图</label>
       <label><input type="checkbox" data-card="track-card" checked> 纸面跟踪图</label>
+      <label><input type="checkbox" data-card="timeline-card" checked> 今日事件</label>
+      <label><input type="checkbox" data-card="perf-card" checked> 绩效报告</label>
+      <label><input type="checkbox" data-card="monthly-card" checked> 月度收益</label>
+      <label><input type="checkbox" data-card="intraday-card" checked> 盘中模型估算</label>
+      <label><input type="checkbox" data-card="acct-card" checked> 账户总览</label>
     </div>
 
     <nav class="tabs" id="tabs" aria-label="页面">
@@ -284,6 +289,8 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="chart small"><canvas id="livepnl"></canvas></div></div>
       <div id="livedd-box"><div class="sub" style="margin:10px 0 4px">回撤（单位净值相对上线以来最高点；提示框内为对应 U）</div>
       <div class="chart small"><canvas id="livedd"></canvas></div></div>
+      <div class="sub" style="margin:10px 0 4px">拖动选择区间：拖窗口中间平移，拖两边改起点 / 终点，空白处按住拖一段重新框选</div>
+      <div style="position:relative;height:52px;touch-action:none"><canvas id="livestrip" role="img" aria-label="全部历史缩略图，拖动选择区间"></canvas></div>
       <div class="note">每 5 分钟取一次币安账户（采样间隔与"跟踪以来"相同：取每个 UTC 区间末的值，1 天 = 北京 08:00）：盈亏 = 已实现 + 手续费 + 资金费 + 未实现，不含充值/划转。单位净值 = 权益 ÷ 份额，出入金按当时净值申购或赎回；与纸面模型比较看见"跟踪以来"图中的实盘线。时间为北京时间。</div>
     </div>
 
@@ -298,6 +305,8 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="chart"><canvas id="nav"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">回撤</div>
       <div class="chart small"><canvas id="dd"></canvas></div>
+      <div class="sub" style="margin:10px 0 4px">拖动选择区间：拖窗口中间平移，拖两边改起点 / 终点，空白处按住拖一段重新框选</div>
+      <div style="position:relative;height:52px;touch-action:none"><canvas id="navstrip" role="img" aria-label="全部历史缩略图，拖动选择区间"></canvas></div>
       <div class="note" id="navnote"></div>
     </div>
 
@@ -324,6 +333,8 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="chart"><canvas id="track"></canvas></div>
       <div class="sub" style="margin:10px 0 4px">回撤（相对所选区间内高点）</div>
       <div class="chart small"><canvas id="trackdd"></canvas></div>
+      <div class="sub" style="margin:10px 0 4px">拖动选择区间：拖窗口中间平移，拖两边改起点 / 终点，空白处按住拖一段重新框选</div>
+      <div style="position:relative;height:52px;touch-action:none"><canvas id="trackstrip" role="img" aria-label="全部历史缩略图，拖动选择区间"></canvas></div>
       <div class="note" id="tracknote"></div>
     </div>
 
@@ -463,10 +474,28 @@ function newerRuntimeSnapshot(candidate, current, mode) {
   return !current || current.mode !== mode || !current.account || !Number.isFinite(previous) || previous > Date.now() + 30000 || at > previous;
 }
 
-async function openEnvelope(env, pw) {
+const DK = new Map(), DK_STORE = 'v6_site_dk';
+async function envKey(env, pw, fresh = false) {
+  const id = env.salt + '|' + env.iter;
+  if (!fresh && DK.has(id)) return [DK.get(id), 'mem'];
+  if (!fresh) {
+    try { const st = JSON.parse(localStorage.getItem(DK_STORE) || 'null');
+      if (st && st.id === id && store(true) === pw) { const k = await crypto.subtle.importKey('raw', b64(st.raw), 'AES-GCM', false, ['decrypt']); DK.set(id, k); return [k, 'stored']; } } catch (e) {}
+  }
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
-  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(env.salt), iterations: env.iter }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-  let pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(env.iv) }, key, b64(env.ct));
+  const k = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(env.salt), iterations: env.iter }, base, { name: 'AES-GCM', length: 256 }, true, ['decrypt']);
+  DK.set(id, k);
+  if (store(true) === pw) { try { const raw = new Uint8Array(await crypto.subtle.exportKey('raw', k)); localStorage.setItem(DK_STORE, JSON.stringify({ id, raw: btoa(String.fromCharCode(...raw)) })); } catch (e) {} }
+  return [k, 'derived'];
+}
+async function openEnvelope(env, pw) {
+  let [key, src] = await envKey(env, pw), pt;
+  try { pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(env.iv) }, key, b64(env.ct)); }
+  catch (e) {
+    if (src === 'derived') throw e;                     // wrong password
+    DK.delete(env.salt + '|' + env.iter); try { localStorage.removeItem(DK_STORE); } catch (x) {}
+    [key] = await envKey(env, pw, true); pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(env.iv) }, key, b64(env.ct));
+  }
   // The real-time feed is gzip-compressed before encryption (env.z) to keep it small on slow links.
   if (env.z === 'gzip') pt = await new Response(new Blob([pt]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
   return JSON.parse(new TextDecoder().decode(pt));
@@ -527,17 +556,19 @@ function store(get, v) { try { if (get) return localStorage.getItem(KEY); if (v 
 
 async function unlock(pw, remember) {
   $('#err').textContent = '解密中…';
+  const feedP = loadFeed(pw).catch(() => {});            // download the feed while the daily file downloads
   try { DATA = await decrypt(pw); } catch (e) { $('#err').textContent = '密钥不对，或者数据暂时取不到。'; store(false, null); return; }
-  if (remember) store(false, pw);
+  if (remember) store(false, pw); else { try { localStorage.removeItem(DK_STORE); } catch (e) {} }
   sessionPassword = pw;
   $('#gate').style.display = 'none'; $('#app').style.display = 'block';
-  try { await loadFeed(pw); applyFeed(); } catch (e) { /* feed is optional */ }
+  try { applyFeed(); render(); } catch (e) { console.error(e); }      // daily data first
+  try { await feedP; applyFeed(); } catch (e) { /* feed is optional */ }
   render();
   $('#refresh-status').textContent = '实时数据每 60 秒刷新，日频数据每 5 分钟刷新。';
   clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000);
 }
 $('#f').addEventListener('submit', e => { e.preventDefault(); unlock($('#pw').value.trim(), $('#rem').checked); });
-$('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); location.reload(); });
+$('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); try { localStorage.removeItem(DK_STORE); } catch (e) {} location.reload(); });
 const saved = store(true); if (saved) unlock(saved, true);
 
 // The real-time feed (S3, ~40 KB) refreshes every minute on its own; the daily snapshot (GitHub Pages, ~100 KB, changes a
@@ -597,12 +628,12 @@ function render() {
     ['回测年化', sbt.cagr, `夏普 ${sbt.sr.toFixed(2)} · 最大回撤 ${pct(sbt.mdd, 1)}`],
   ];
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
-  drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
+  drawNav(NAVR.custom ? 'custom' : ($('#range button.on')?.dataset.r || 'all')); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
   drawTrack(); drawFeedStatus(); drawDetail(); drawWallet(); drawCost(); drawLiveChart(); applyView();
   for (const f of [drawStatus, drawTimeline, drawRisk, drawAttrib, drawOrders, drawLatency, drawPerf, drawTide2, drawAcct]) { try { f(); } catch (e) { console.error(f.name, e); } }
   applyTab();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
-    document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
+    NAVR.custom = false; document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
   });
   document.querySelectorAll('#trange button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x === b));
@@ -847,6 +878,9 @@ function drawTrack() {
   charts.trackdd = new Chart($('#trackdd'), { type: 'line', data: { datasets: [{ label: '回撤', data: dd, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: true, borderWidth: 1.5, pointRadius: 0, spanGaps: true }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { title: ttl, label: c => `回撤 ${c.parsed.y.toFixed(3)}%` } } },
       scales: { ...base0.scales, y: { ...base0.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
+  navStrip('trackstrip', pts.map(p => [p[0], p[1]]), from, Math.min(Number.isFinite(to) ? to : Infinity, pts[pts.length - 1][0]), (a2, b2) => {
+    TRACK.range = null; TRACK.from = a2; TRACK.to = b2 >= pts[pts.length - 1][0] - 6e4 ? null : b2;
+    document.querySelectorAll('#trange button').forEach(x => x.classList.remove('on')); drawTrack(); });
   const nMin = P.filter(x => x[2] === 'm').length;
   const stepTxt = { 0: '原始点', 300: '每 5 分钟取末值', 3600: '每 1 小时取末值', 14400: '每 4 小时取末值', 86400: '每交易日（北京 08:00）取末值' }[TRACK.step] || '';
   const bfTxt = Number.isFinite(bfUntil) ? `${utcLabel(bfUntil)} 之前为 5 分钟回补估算：日初持仓 × 5 分钟收盘价，日内残差线性摊到当日，使每日收盘严格等于记录的纸面日收益；未重放 FADE、T3/T4 突破与 4H CTA 的日内变化。之后为盘中模型逐分钟重放。` : '';
@@ -860,11 +894,44 @@ function drawFills() {
   fills.slice(0, 20).forEach(f => table.append(runtimeRow([runtimeText(bj(f.time_utc)), runtimeText(f.instrument), runtimeText(f.side), runtimeNumber(f.quantity, 6), runtimeNumber(f.price, 4), runtimeText(f.leg), runtimeNumber(f.slippage_bp ?? FEED?.exec_cost?.recent?.find(r => r.t === f.time_utc && r.symbol === f.instrument)?.slippage_bp, 2)])));
 }
 
+// ---- range navigator strip (2026-11-17): full history + draggable window, shared by the NAV / tracking / live charts
+const NAVR = { custom: false, a: null, b: null };
+function navStrip(id, series, wa, wb, onSet) {
+  const c = document.getElementById(id); if (!c || !series.length) return;
+  const box = c.parentElement.getBoundingClientRect(); if (!box.width) return;
+  const dpr = devicePixelRatio || 1; c.width = box.width * dpr; c.height = box.height * dpr; c.style.width = box.width + 'px'; c.style.height = box.height + 'px';
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); const w = box.width, h = box.height; g.clearRect(0, 0, w, h);
+  const t0 = series[0][0], t1 = series[series.length - 1][0]; let lo = Infinity, hi = -Infinity;
+  series.forEach(p => { if (Number.isFinite(p[1])) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); } }); if (!(hi > lo)) hi = lo + 1;
+  const X = t => (t - t0) / Math.max(1, t1 - t0) * w, Y = v => h - 4 - (v - lo) / (hi - lo) * (h - 8);
+  g.strokeStyle = css('--grid'); g.lineWidth = 1; g.strokeRect(0.5, 0.5, w - 1, h - 1);
+  g.strokeStyle = css('--text-2'); g.beginPath(); const st = Math.max(1, Math.floor(series.length / (w * 1.5))); let first = true;
+  for (let i = 0; i < series.length; i += st) { const v = series[i][1]; if (!Number.isFinite(v)) continue; const x = X(series[i][0]), y = Y(v); first ? g.moveTo(x, y) : g.lineTo(x, y); first = false; } g.stroke();
+  const a = Math.max(t0, Math.min(t1, wa)), b = Math.max(t0, Math.min(t1, wb)), xa = X(a), xb = X(b), acc = css('--long');
+  g.fillStyle = acc + '26'; g.fillRect(xa, 0, Math.max(2, xb - xa), h); g.fillStyle = acc; g.fillRect(xa - 2, 0, 4, h); g.fillRect(xb - 2, 0, 4, h);
+  c._nav = { t0, t1, xa, xb, a, b, onSet, min: Math.max(36e5, (t1 - t0) / 2000) };
+  if (c._bound) return; c._bound = true; let drag = null, raf = 0;
+  const tAt = e => { const n = c._nav, r = c.getBoundingClientRect(); return n.t0 + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (n.t1 - n.t0); };
+  const hit = e => { const n = c._nav, x = e.clientX - c.getBoundingClientRect().left; return Math.abs(x - n.xa) < 8 ? 'a' : Math.abs(x - n.xb) < 8 ? 'b' : (x > n.xa && x < n.xb) ? 'move' : 'new'; };
+  const fire = (a2, b2) => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { try { c._nav.onSet(a2, b2); } catch (e) { console.error(e); } }); };
+  c.addEventListener('pointerdown', e => { const n = c._nav; drag = { k: hit(e), t: tAt(e), a: n.a, b: n.b }; c.setPointerCapture(e.pointerId); });
+  c.addEventListener('pointermove', e => {
+    if (!drag) { const k = hit(e); c.style.cursor = k === 'a' || k === 'b' ? 'ew-resize' : k === 'move' ? 'grab' : 'crosshair'; return; }
+    const n = c._nav, t = tAt(e); let a2 = drag.a, b2 = drag.b;
+    if (drag.k === 'a') a2 = Math.min(t, drag.b - n.min); else if (drag.k === 'b') b2 = Math.max(t, drag.a + n.min);
+    else if (drag.k === 'move') { const len = drag.b - drag.a; a2 = Math.max(n.t0, Math.min(n.t1 - len, drag.a + (t - drag.t))); b2 = a2 + len; c.style.cursor = 'grabbing'; }
+    else { a2 = Math.min(drag.t, t); b2 = Math.max(drag.t, t); if (b2 - a2 < n.min) b2 = a2 + n.min; }
+    fire(a2, b2);
+  });
+  const end = () => { drag = null; }; c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+}
 function drawNav(r) {
   const N = DATA.nav, last = new Date(N[N.length - 1][0]);
   const iso = d => d.toISOString().slice(0, 10);
   const start = { all: N[0][0], '2024': '2024-01-01', '1y': iso(new Date(last - 364 * 864e5)), '90': iso(new Date(last - 89 * 864e5)), paper: DATA.paper_start }[r];
-  let rows = N.filter(x => x[0] >= start);
+  const dIso = t => new Date(t).toISOString().slice(0, 10);
+  let rows = r === 'custom' && NAVR.a ? N.filter(x => x[0] >= NAVR.a && x[0] <= NAVR.b) : N.filter(x => x[0] >= start);
+  if (!rows.length) rows = N.slice(-2);
   if (r === 'paper') { const i = N.findIndex(x => x[0] >= start); if (i > 0) rows = [[N[i - 1][0], 0, 'bt'], ...rows]; }
   const labels = [], bt = [], pp = [], dd = []; let e = 1, peak = 1;
   rows.forEach((x, i) => {
@@ -895,6 +962,9 @@ function drawNav(r) {
   charts.dd = new Chart($('#dd'), { type: 'line', data: { labels, datasets: [{ label: '回撤', data: dd, borderColor: css('--dd'), backgroundColor: css('--dd') + '22', fill: true, borderWidth: 1.5, pointRadius: 0 }] },
     options: { ...base, plugins: { ...base.plugins, tooltip: { callbacks: { label: c => `回撤 ${c.raw.toFixed(2)}%` } } },
       scales: { ...base.scales, y: { ...base.scales.y, max: 0, ticks: { color: tx, callback: v => v + '%' } } } } });
+  { let e2 = 1; const ser = N.map((x, i) => { if (i) e2 *= 1 + x[1]; return [Date.parse(x[0] + 'T00:00:00Z'), e2]; });
+    navStrip('navstrip', ser, Date.parse(rows[0][0] + 'T00:00:00Z'), Date.parse(rows[rows.length - 1][0] + 'T00:00:00Z'), (a2, b2) => {
+      NAVR.custom = true; NAVR.a = dIso(a2); NAVR.b = dIso(b2); document.querySelectorAll('#range button').forEach(x => x.classList.remove('on')); drawNav('custom'); }); }
 }
 
 function barCell(v, maxAbs) {
@@ -974,6 +1044,7 @@ function applyView() {
     };
   });
 }
+try { applyView(); } catch (e) {}                     // saved hide/show choices as soon as the script runs, before data arrive
 const LIVEV = { range: 'all', from: null, to: null, step: 0, pnl: true, dd: true };
 try { const o = JSON.parse(localStorage.getItem('v6_live_chart_opts') || '{}'); if (typeof o.pnl === 'boolean') LIVEV.pnl = o.pnl; if (typeof o.dd === 'boolean') LIVEV.dd = o.dd; } catch (e) {}
 function drawLiveChart() {
@@ -993,6 +1064,9 @@ function drawLiveChart() {
   $('#lfrom').min = $('#lto').min = toLocalUTC(first); $('#lfrom').max = $('#lto').max = toLocalUTC(now);
   const b_ = pts.filter(x => x[0] <= to), k_ = b_.findIndex(x => x[0] >= from), W_ = k_ < 0 ? b_.slice(-1) : b_.slice(Math.max(0, k_ - 1));
   const P = sample(W_.length ? W_ : pts.slice(-1), LIVEV.step);
+  navStrip('livestrip', pts.map(p => [p[0], p[3]]), from, Math.min(Number.isFinite(to) ? to : Infinity, pts[pts.length - 1][0]), (a2, b2) => {
+    LIVEV.range = null; LIVEV.from = a2; LIVEV.to = b2 >= pts[pts.length - 1][0] - 6e4 ? null : b2;
+    document.querySelectorAll('#lrange button').forEach(x => x.classList.remove('on')); drawLiveChart(); });
   const labels = P.map(p => utcLabel(p[0])), nav = P.map(p => p[3]), pnl = P.map(p => p[1]), ddv = P.map(p => p[4] * 100);
   const last = pts[pts.length - 1];
   $('#livechart-meta').textContent = `上线 ${bj(W?.live_since_utc)} · 最新 ${utcLabel(last[0])} · 单位净值 ${last[3].toFixed(4)}（${pct(last[3] - 1, 2)}）· 累计 ${(last[1] >= 0 ? '+' : '') + last[1].toFixed(2)}U · 净值最大回撤 ${pct(mdd, 2)} · 权益 ${last[2].toFixed(2)}U`;
