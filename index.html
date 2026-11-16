@@ -1255,8 +1255,7 @@ function t2Notes() {
     (D.paper_seeded_until ? `${D.paper_start} 到 ${D.paper_seeded_until} 按研究纸面结果补记，` : '') + '之后由服务器每天第一次算出时记录、不再改写。此曲线为模型收益，未代表实盘账户收益。';
   const tm = DATA?.tide2?.track_meta || {};
   $('#tracknote').textContent = `TIDE2，以纸面开始前一日（${D.paper_start} 之前）为 1。` +
-    (tm.approx_from ? `${D.paper_start} 到 ${bj(tm.approx_from)}（北京）为 5 分钟回放：研究重建的逐分钟各腿仓位 × 分钟收盘价，当日残差线性摊到当日，使每日收盘等于记录的纸面日收益；` +
-      `${bj(tm.approx_from)} 到 ${bj(tm.ledger_from)} 沿用前一日收盘时的仓位估算（这一天收盘后会按纸面日收益校正日线）；` : '') +
+    (tm.model_from || tm.approx_from ? `${D.paper_start} 到 ${bj(tm.ledger_from)}（北京）为 5 分钟回放：逐分钟各腿仓位 × 分钟收盘价（${bj(tm.model_from || tm.approx_from)} 之前为研究重建的仓位，之后为实时模型按存档数据每 5 分钟重算的仓位），已记录纸面收益的日子把当日残差线性摊到当日，使每日收盘等于纸面日收益；` : '') +
     `之后为纸面账本逐分钟（目标在发布当分钟按 1 分钟 VWAP 成交、不计手续费，1 + 盈亏 ÷ 下单基数 ${FEED?.__t2?.base ?? 5000}U），近 2 天逐分钟、更早每 5 分钟。` +
     '实盘线在 TIDE2 开启实盘后出现（按真实成交分账，除以同一基数）。时间为北京时间。';
 }
