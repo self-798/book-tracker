@@ -127,7 +127,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     </div>
 
     <nav class="tabs" id="tabs" aria-label="页面">
-      <button data-tab="overview" class="on">概览</button><button data-tab="live">实盘</button><button data-tab="model">模型</button><button data-tab="exec">执行</button><button data-tab="risk">风险</button>
+      <button data-tab="overview" class="on">概览</button><button data-tab="live">实盘</button><button data-tab="model">模型</button><button data-tab="exec">执行</button><button data-tab="risk">风险</button><button data-tab="tide2">TIDE2</button>
     </nav>
 
     <div class="card" id="status-card">
@@ -199,6 +199,22 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="scroll"><table id="risk-jobs"></table></div>
       <h3 style="font-size:14px;margin:18px 0 6px">最近 24 小时告警（同类合并）</h3>
       <div class="scroll"><table id="risk-alerts"></table></div>
+    </div>
+
+    <div class="card" id="tide2-card" hidden>
+      <div class="row"><h2 style="margin:0">TIDE2</h2><span class="sub" id="tide2-meta"></span></div>
+      <div class="note" id="tide2-note"></div>
+      <div class="tiles" id="tide2-tiles"></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">账户拆分（KEEL + TIDE2 = 账户）</h3>
+      <div class="scroll"><table id="tide2-split"></table></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">各币目标与账本持仓</h3>
+      <div class="scroll"><table id="tide2-pos"></table></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">各腿持仓（占下单基数）与系数</h3>
+      <div class="scroll"><table id="tide2-legs"></table></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">进行中的事件交易</h3>
+      <div class="scroll"><table id="tide2-trades"></table></div>
+      <h3 style="font-size:14px;margin:18px 0 6px">近 7 天盈亏（U，每 5 分钟）</h3>
+      <div id="tide2-curve"></div>
     </div>
 
     <div class="card" id="perf-card" hidden>
@@ -565,7 +581,7 @@ function render() {
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
   drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
   drawTrack(); drawFeedStatus(); drawDetail(); drawWallet(); drawCost(); drawLiveChart(); applyView();
-  for (const f of [drawStatus, drawTimeline, drawRisk, drawAttrib, drawOrders, drawLatency, drawPerf]) { try { f(); } catch (e) { console.error(f.name, e); } }
+  for (const f of [drawStatus, drawTimeline, drawRisk, drawAttrib, drawOrders, drawLatency, drawPerf, drawTide2]) { try { f(); } catch (e) { console.error(f.name, e); } }
   applyTab();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
@@ -918,6 +934,7 @@ function drawWallet() {
     ['账户权益', W.equity.toFixed(2) + 'U', `未实现 ${u(W.unrealized_pnl)}`],
     ['今日盈亏', u(W.pnl_today), `北京 08:00 起`],
     ['上线以来盈亏', u(W.pnl_since_live), fundTxt()],
+    ...(W.account && W.tide2_adjust && W.tide2_adjust.pnl_since_live ? [['账户合计（含 TIDE2）', W.account.equity.toFixed(2) + 'U', `TIDE2 ${u(W.tide2_adjust.pnl_since_live)}；上面各项为 KEEL`]] : []),
     ['手续费 / 资金费', `${u(W.fees_since_live, 3)} / ${u(W.funding_since_live, 3)}`, '上线以来']];
   $('#wallet-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   $('#wallet-pos').innerHTML = `<tr><th>合约</th><th>数量</th><th>方向</th><th>开仓均价</th><th>标记价</th><th>名义（U）</th><th>未实现（U）</th><th>强平价</th></tr>` +
@@ -991,7 +1008,7 @@ function drawLiveChart() {
 }
 
 // ============================================================== site 2.0: tabs, status, risk, timeline, attribution, orders, perf
-const TAB_OF = { 'status-card': 'overview', 'kpi-card': 'overview', 'track-card': 'overview', 'timeline-card': 'overview',
+const TAB_OF = { 'tide2-card': 'tide2', 'status-card': 'overview', 'kpi-card': 'overview', 'track-card': 'overview', 'timeline-card': 'overview',
   'livechart-card': 'live', 'wallet-card': 'live', 'attrib-card': 'live', 'runtime-card': 'live', 'latency-live-card': 'live',
   'tiles': 'model', 'nav-card': 'model', 'perf-card': 'model', 'intraday-card': 'model', 'pos-card': 'model', 'legs-card': 'model', 'vol-card': 'model',
   'dhist-card': 'model', 'h4-card': 'model', 'histpos-card': 'model', 'monthly-card': 'model',
@@ -1086,6 +1103,50 @@ function drawRisk() {
   const A = FEED?.alerts || [];
   const src = { watchdog: '看门狗', executor: '执行器', golive: '自动上线' };
   $('#risk-alerts').innerHTML = '<tr><th>状态</th><th>级别</th><th>首次 → 最近（北京）</th><th>次数</th><th>来源</th><th>内容</th></tr>' + (A.map(a => `<tr><td><span class="badge ${a.active ? (a.level === 'error' ? 'r' : 'y') : a.level === 'info' ? '' : 'g'}">${a.active ? '进行中' : a.level === 'info' ? '信息' : '已恢复'}</span></td><td>${a.level === 'error' ? '错误' : a.level === 'warn' ? '提示' : '信息'}</td><td>${bj(a.first).slice(5)}${a.count > 1 ? ' → ' + bj(a.last).slice(11) : ''}</td><td>${a.count}</td><td>${src[a.source] || a.source}</td><td style="min-width:240px;white-space:normal">${esc(a.msg)}${a.reason ? '<div class="note">' + esc(a.reason) + '</div>' : ''}</td></tr>`).join('') || '<tr><td colspan="6">无</td></tr>');
+}
+function drawTide2() {
+  const T = FEED?.tide2; $('#tide2-card').hidden = !T; if (!T) return;
+  const M = T.model || {}, L = T.ledger || {}, G = T.target || {}, W = FEED?.live_wallet;
+  const mode = { off: '关闭', shadow: '影子（不下单）', live: '实盘', error: '出错' }[G.mode || L.mode] || (G.mode || L.mode || '—');
+  const B = (L.mode === 'live' && L.live?.active) ? L.live : L.paper || {};
+  const bjt = s => s ? bj(String(s).replace(' ', 'T') + (String(s).endsWith('Z') ? '' : 'Z')).slice(5) : '—';
+  $('#tide2-meta').textContent = `模式 ${mode} · 下单基数 ${L.base_usd ?? G.base_usd ?? '—'}U · 模型 ${bjt(M.minute_utc)}（${fmtAge(ageS(M.generated_at_utc))}）· 账本 ${fmtAge(ageS(L.updated_utc))}`;
+  const notes = [...(M.valid === false ? ['模型无效：' + (M.invalid_reasons || []).join('；')] : []), ...(G.reasons || []), ...(L.notes || [])];
+  $('#tide2-note').innerHTML = notes.length ? notes.map(esc).join('<br>') : (L.mode === 'live' ? '实盘账本按真实成交分账；纸面账本按目标发布当分钟 VWAP 成交，作对照。' : '影子模式：只计算目标与纸面账本，执行器不按 TIDE2 下单。');
+  const bar = (v, lim) => lim ? `<div class="bar"><i class="${v >= lim ? 'r' : v >= lim * 2 / 3 ? 'y' : ''}" style="width:${Math.min(100, Math.max(0, v / lim * 100)).toFixed(1)}%"></i></div>` : '';
+  const gross = Object.values(B.notional || {}).reduce((a, x) => a + Math.abs(x), 0);
+  $('#tide2-tiles').innerHTML = [
+    [L.mode === 'live' && L.live?.active ? '实盘盈亏' : '纸面盈亏', uu(B.pnl), `占基数 ${L.base_usd ? pct((B.pnl || 0) / L.base_usd, 2) : '—'}` + (B.pnl_net_paper_cost != null ? ` · 扣 1.5bp ${uu(B.pnl_net_paper_cost)}` : '')],
+    ['今日盈亏', uu(B.day_pnl), `止损 −${(L.daily_stop_usd ?? 0).toFixed(0)}U${B.halted_day ? ' · 已触发，只减不加' : ''}` + bar(Math.max(0, -(B.day_pnl || 0)), L.daily_stop_usd)],
+    ['回撤', (B.dd ?? 0).toFixed(1) + 'U', `硬止损 ${(L.dd_stop_usd ?? 0).toFixed(0)}U${B.latched ? ' · 已锁定' : ''}` + bar(B.dd || 0, L.dd_stop_usd)],
+    ['持仓名义', gross.toFixed(0) + 'U', `基数的 ${L.base_usd ? (gross / L.base_usd).toFixed(2) : '—'} 倍`],
+    ['实盘 − 纸面', L.tracking_live_minus_paper == null ? '—' : uu(L.tracking_live_minus_paper), L.live?.active ? `内部对冲 ${(L.live.crossed || 0).toFixed(0)}U · 手续费 ${uu(-(L.live.fees || 0), 3)}` : '实盘未开始']]
+    .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
+  const A = W?.account, adj = W?.tide2_adjust;
+  $('#tide2-split').innerHTML = '<tr><th></th><th>权益</th><th>上线以来盈亏</th><th>今日盈亏</th></tr>' + (A ? [
+    ['账户合计', (+A.equity).toFixed(2) + 'U', A.pnl_since_live, A.pnl_today],
+    ['KEEL', (+W.equity).toFixed(2) + 'U', W.pnl_since_live, W.pnl_today],
+    ['TIDE2（实盘账本）', '—', adj?.pnl_since_live, adj?.pnl_today]].map(([k, e, p, d]) => `<tr><td>${k}</td><td>${e}</td><td>${uu(p)}</td><td>${uu(d)}</td></tr>`).join('')
+    : '<tr><td colspan="4">钱包快照尚未包含拆分（5 分钟内更新）</td></tr>');
+  const syms = Object.keys(G.qty || B.q || {});
+  $('#tide2-pos').innerHTML = '<tr><th>合约</th><th>TIDE2 目标</th><th>目标名义（U）</th><th>账本持仓</th><th>KEEL 目标（未取整）</th><th>合计取整后</th></tr>' +
+    (syms.map(s => { const x = (G.symbols || {})[s] || {}; return `<tr><td>${s}</td><td>${(+(G.qty || {})[s] || 0).toFixed(4)}</td><td>${(+((G.notional || {})[s] ?? 0)).toFixed(1)}</td><td>${(+(B.q || {})[s] || 0).toFixed(4)}</td><td>${x.keel_other_raw != null ? (+x.keel_other_raw).toFixed(4) : '—'}</td><td>${x.other_qty_merged ?? '—'}</td></tr>`; }).join('') || '<tr><td colspan="6">无</td></tr>');
+  const legs = M.legs || {}, fac = M.fac || {}, w = M.weights?.w || {};
+  const coins = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT'];
+  $('#tide2-legs').innerHTML = `<tr><th>腿</th><th>权重</th><th>系数</th>${coins.map(c => `<th>${c.replace('USDT', '')}</th>`).join('')}</tr>` +
+    Object.keys(legs).map(l => `<tr><td>${l}</td><td>${w[l] ?? '—'}</td><td>${fac[l] != null ? (+fac[l]).toFixed(1) : '—'}</td>${coins.map(c => { const v = (M.contrib || {})[l]?.[c]; return `<td>${v == null ? '—' : pct(v, 2)}</td>`; }).join('')}</tr>`).join('') +
+    `<tr><td><b>合计</b></td><td></td><td></td>${coins.map(c => `<td><b>${M.book?.[c] == null ? '—' : pct(M.book[c], 2)}</b></td>`).join('')}</tr>`;
+  const tr = Object.entries(M.active_trades || {}).flatMap(([l, xs]) => (xs || []).map(x => ({ ...x, leg: l })));
+  $('#tide2-trades').innerHTML = '<tr><th>腿</th><th>币</th><th>方向</th><th>入场（北京）</th><th>入场价</th><th>止盈</th><th>止损</th></tr>' +
+    (tr.map(x => `<tr><td>${esc(x.leg)}${x.member ? ' · ' + esc(x.sleeve) + '/' + x.member : ''}</td><td>${esc(String(x.sym).replace('USDT', ''))}</td><td>${x.side > 0 ? '多' : '空'}</td><td>${bjt(x.entry_utc)}</td><td>${(+x.entry_vwap).toFixed(2)}</td><td>${x.tp ? (+x.tp).toFixed(2) : '—'}</td><td>${x.stop ? (+x.stop).toFixed(2) : '—'}</td></tr>`).join('') || '<tr><td colspan="7">无</td></tr>');
+  const P = (T.pnl_curve?.points || []).map(r => [Date.parse(r[0]), +r[1], r[3] === '' ? null : +r[3]]);
+  if (P.length < 2) { $('#tide2-curve').innerHTML = '<div class="note">数据不足</div>'; return; }
+  const W_ = 760, H_ = 180, x0 = P[0][0], x1 = P[P.length - 1][0], ys = P.flatMap(p => [p[1], p[2]]).filter(v => v != null), lo = Math.min(0, ...ys), hi = Math.max(0, ...ys) || 1;
+  const X = t => (t - x0) / Math.max(1, x1 - x0) * (W_ - 50) + 45, Y = v => H_ - 20 - (v - lo) / Math.max(1e-9, hi - lo) * (H_ - 35);
+  const line = (i, c) => { const q = P.filter(p => p[i] != null); return q.length > 1 ? `<path d="${q.map((p, j) => (j ? 'L' : 'M') + X(p[0]).toFixed(1) + ',' + Y(p[i]).toFixed(1)).join('')}" fill="none" stroke="${c}" stroke-width="1.6"/>` : ''; };
+  $('#tide2-curve').innerHTML = `<svg viewBox="0 0 ${W_} ${H_}" style="width:100%;height:auto"><line x1="45" x2="${W_ - 5}" y1="${Y(0)}" y2="${Y(0)}" stroke="currentColor" stroke-opacity=".25"/>` +
+    `<text x="40" y="${Y(hi) + 4}" text-anchor="end" font-size="10" fill="currentColor">${hi.toFixed(0)}</text><text x="40" y="${Y(lo) + 4}" text-anchor="end" font-size="10" fill="currentColor">${lo.toFixed(0)}</text>` +
+    line(1, '#999') + line(2, '#2f6fde') + `</svg><div class="note">灰：纸面账本（按目标发布当分钟 VWAP 成交）；蓝：实盘账本（真实成交分账）。</div>`;
 }
 function drawAttrib() {
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
