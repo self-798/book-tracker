@@ -504,15 +504,16 @@ async function decrypt(pw, fresh = false) {
   if (!ENC || fresh) {
     const response = await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store', signal: timeoutSignal(20000) });
     if (!response.ok) throw new Error('snapshot unavailable');
-    ENC = await response.json();
+    ENC = await response.json(); cacheEnv('v6_cache_data', ENC);
   }
   return openEnvelope(ENC, pw);
 }
 async function feedFrom(url, pw) {
   const response = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store', signal: timeoutSignal(30000) });
   if (!response.ok) throw new Error('HTTP ' + response.status);
-  const feed = await openEnvelope(await response.json(), pw);
+  const env = await response.json(), feed = await openEnvelope(env, pw);
   if (feed.feed !== 'v6_live_feed') throw new Error('not a feed');
+  cacheEnv('v6_cache_feed', env);
   return feed;
 }
 async function loadFeed(pw) {
@@ -554,21 +555,40 @@ function applyFeed() {
 }
 function store(get, v) { try { if (get) return localStorage.getItem(KEY); if (v === null) localStorage.removeItem(KEY); else localStorage.setItem(KEY, v); } catch (e) { return null; } }
 
+// ---- local copy of the last download (encrypted envelopes, only when "remember" is on) for an instant start
+function cacheEnv(key, env) { try { if (store(true)) localStorage.setItem(key, JSON.stringify(env)); } catch (e) {} }
+async function openFromCache(pw) {
+  try {
+    const d = JSON.parse(localStorage.getItem('v6_cache_data') || 'null'); if (!d) return false;
+    const data = await openEnvelope(d, pw); let feed = null;
+    try { const f = JSON.parse(localStorage.getItem('v6_cache_feed') || 'null'); if (f) { feed = await openEnvelope(f, pw); if (feed.feed !== 'v6_live_feed') feed = null; } } catch (e) {}
+    DATA = data; ENC = d; if (feed) { FEED = feed; FEED_SOURCE = '本地缓存'; }
+    sessionPassword = pw; $('#gate').style.display = 'none'; $('#app').style.display = 'block';
+    applyFeed(); render();
+    const age = feed ? fmtAge(ageS(feed.generated_at_utc)) : '—';
+    $('#refresh-status').classList.add('warn');
+    $('#refresh-status').textContent = `先显示本机缓存的上次数据（实时数据生成于 ${age}），正在后台下载最新…`;
+    return true;
+  } catch (e) { return false; }
+}
 async function unlock(pw, remember) {
   $('#err').textContent = '解密中…';
+  const cached = remember && await openFromCache(pw);      // instant start from the local copy, then refresh below
   const feedP = loadFeed(pw).catch(() => {});            // download the feed while the daily file downloads
-  try { DATA = await decrypt(pw); } catch (e) { $('#err').textContent = '密钥不对，或者数据暂时取不到。'; store(false, null); return; }
-  if (remember) store(false, pw); else { try { localStorage.removeItem(DK_STORE); } catch (e) {} }
+  try { DATA = await decrypt(pw, cached); } catch (e) {
+    if (cached) { $('#refresh-status').textContent = '暂时取不到最新数据，正在显示本机缓存的上次数据；稍后自动重试。'; clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000); return; }
+    $('#err').textContent = '密钥不对，或者数据暂时取不到。'; store(false, null); return; }
+  if (remember) store(false, pw); else { try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); } catch (e) {} }
   sessionPassword = pw;
   $('#gate').style.display = 'none'; $('#app').style.display = 'block';
   try { applyFeed(); render(); } catch (e) { console.error(e); }      // daily data first
   try { await feedP; applyFeed(); } catch (e) { /* feed is optional */ }
   render();
-  $('#refresh-status').textContent = '实时数据每 60 秒刷新，日频数据每 5 分钟刷新。';
+  $('#refresh-status').classList.remove('warn'); $('#refresh-status').textContent = '实时数据每 60 秒刷新，日频数据每 5 分钟刷新。';
   clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000);
 }
 $('#f').addEventListener('submit', e => { e.preventDefault(); unlock($('#pw').value.trim(), $('#rem').checked); });
-$('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); try { localStorage.removeItem(DK_STORE); } catch (e) {} location.reload(); });
+$('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); } catch (e) {} location.reload(); });
 const saved = store(true); if (saved) unlock(saved, true);
 
 // The real-time feed (S3, ~40 KB) refreshes every minute on its own; the daily snapshot (GitHub Pages, ~100 KB, changes a
@@ -1035,7 +1055,8 @@ const VIEW_KEY = 'v6_view_hidden';
 function viewToHash() {
   try {
     const h = JSON.parse(localStorage.getItem(VIEW_KEY) || '[]'), st = localStorage.getItem('v6_strat') || 'KEEL', tab = localStorage.getItem('v6_tab') || 'overview';
-    const v = encodeURIComponent(JSON.stringify({ h, s: st, t: tab }));
+    let l = {}; try { l = JSON.parse(localStorage.getItem('v6_legend_hidden') || '{}'); } catch (x) {}
+    const v = encodeURIComponent(JSON.stringify({ h, s: st, t: tab, l }));
     if (location.hash !== '#v=' + v) history.replaceState(null, '', location.pathname + location.search + '#v=' + v);
   } catch (e) {}
 }
@@ -1045,6 +1066,7 @@ function viewToHash() {
     if (Array.isArray(o.h)) localStorage.setItem(VIEW_KEY, JSON.stringify(o.h));
     if (o.s === 'KEEL' || o.s === 'TIDE2') localStorage.setItem('v6_strat', o.s);
     if (typeof o.t === 'string') localStorage.setItem('v6_tab', o.t);
+    if (o.l && typeof o.l === 'object') localStorage.setItem('v6_legend_hidden', JSON.stringify(o.l));
   } catch (e) {}
 })();
 function applyView() {
@@ -1392,6 +1414,23 @@ function acctWindow(P) {
   if (ACCT.preset) { const f = { '1d': now - 864e5, '1w': now - 7 * 864e5, all: first }[ACCT.preset]; return [Math.max(first, f), last]; }
   let a = Math.max(first, ACCT.a ?? first), b = Math.min(last, ACCT.b ?? last); if (b - a < 36e5) b = Math.min(last, a + 36e5); return [a, b];
 }
+// ---- keep legend on/off choices across redraws (2026-11-17)
+const LEG_KEY = 'v6_legend_hidden';
+function keepLegend(chart, key) {
+  if (!chart) return chart;
+  let st = {}; try { st = JSON.parse(localStorage.getItem(LEG_KEY) || '{}'); } catch (e) {}
+  const off = new Set(st[key] || []);
+  chart.data.datasets.forEach((d, i) => { if (off.has(d.label)) chart.setDatasetVisibility(i, false); });
+  chart.options.plugins.legend.onClick = (e, item, legend) => {
+    const c = legend.chart, i = item.datasetIndex, vis = c.isDatasetVisible(i); c.setDatasetVisibility(i, !vis); c.update();
+    let s2 = {}; try { s2 = JSON.parse(localStorage.getItem(LEG_KEY) || '{}'); } catch (x) {}
+    const set = new Set(s2[key] || []), lab = c.data.datasets[i].label; vis ? set.add(lab) : set.delete(lab); s2[key] = [...set];
+    try { localStorage.setItem(LEG_KEY, JSON.stringify(s2)); } catch (x) {}
+    viewToHash();
+  };
+  chart.update('none');
+  return chart;
+}
 function drawAcctCharts() {
   const P = acctPoints(); if (!P.length || !window.Chart) return;
   const [wa, wb] = acctWindow(P);
@@ -1411,6 +1450,7 @@ function drawAcctCharts() {
       { label: 'KEEL', data: S.map(p => p[5] - p0[5]), borderColor: css('--paper'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 },
       { label: 'TIDE2', data: S.map(p => p[3] - p0[3]), borderColor: css('--accent'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `${c.dataset.label} ${(c.raw >= 0 ? '+' : '') + (+c.raw).toFixed(2)}U` } } } } });
+  keepLegend(charts.acctbal, 'acctbal'); keepLegend(charts.acctpnl, 'acctpnl');
   const hrs = (S[S.length - 1][0] - S[0][0]) / 36e5;
   $('#acct-range-txt').textContent = `区间：${bj(S[0][0])} → ${bj(S[S.length - 1][0])}（北京时间，${hrs < 48 ? hrs.toFixed(1) + ' 小时' : (hrs / 24).toFixed(1) + ' 天'}）· 下面的缩略图是全部历史：拖窗口中间平移，拖两边改起点 / 终点，在空白处按住拖一段可重新框选`;
   drawAcctNav(P, S[0][0], S[S.length - 1][0]);
@@ -1580,6 +1620,7 @@ function drawPerf() {
       { label: '90 天', data: r90.map(x => x[1]), borderColor: css('--accent'), borderWidth: 1.5, pointRadius: 0 },
       { label: '180 天', data: r90.map(x => m180.get(x[0]) ?? null), borderColor: css('--paper'), borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, spanGaps: true }] },
       options: { ...base0, plugins: { legend: { display: true, labels: { color: tx, boxWidth: 12 } } } } });
+    keepLegend(charts.rollsr, 'rollsr');
     const H = B.hist, w = (H.hi - H.lo) / H.counts.length;
     charts.hist = new Chart($('#hist'), { type: 'bar', data: { labels: H.counts.map((_, i) => ((H.lo + (i + .5) * w) * 100).toFixed(2) + '%'), datasets: [{ data: H.counts, backgroundColor: H.counts.map((_, i) => H.lo + (i + .5) * w >= 0 ? css('--long') : css('--short')), borderRadius: 2 }] },
       options: { ...base0, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => c.raw + ' 天' } } } } });
