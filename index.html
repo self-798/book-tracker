@@ -567,6 +567,7 @@ async function loadFeed(pw) {
 }
 // The feed replaces the daily file's intraday snapshot and account snapshots only when it is newer.
 function applyFeed() {
+  if (FEED?.min_page) pageNeed(FEED.min_page);
   if (!DATA) return;
   const m = FEED?.model, cur = DATA.model_intraday;
   if (m && m.status === 'ok' && (!cur || !cur.asof_utc || Date.parse(m.asof_utc) > Date.parse(cur.asof_utc))) DATA.model_intraday = { ...(cur || {}), ...m };
@@ -633,6 +634,7 @@ async function refreshData(force = false) {
     const prevFeed = FEED?.generated_at_utc;
     try { await loadFeed(sessionPassword); } catch (e) { /* keep last feed */ }
     if (force || Date.now() - lastDaily > 5 * 60000 || dailyFailed) {
+      shellCheck(true);                                    // new page version? (background, the bar shows when there is one)
       try { DATA = await decrypt(sessionPassword, true); lastDaily = Date.now(); dailyFailed = false; }
       catch (e) { dailyFailed = true; }                 // keep the last daily snapshot
     }
@@ -1707,6 +1709,65 @@ function drawMonthly() {
   $('#mtab').innerHTML = `<tr><th>年</th>${[...Array(12)].map((_, i) => `<th>${i + 1}月</th>`).join('')}<th>全年</th></tr>` +
     ys.map(y => { let t = 1; const cells = [...Array(12)].map((_, i) => { const v = m[y][i + 1]; if (v == null) return '<td class="mcell">—</td>'; t *= v; return `<td class="mcell">${pct(v - 1, 1)}</td>`; });
       return `<tr><td>${y}</td>${cells.join('')}<td class="mcell"><b>${pct(t - 1, 1)}</b></td></tr>`; }).join('');
+}
+
+// ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
+const PAGE_VERSION = 21;                                   // raise with every page change (see patch_page21.py)
+const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
+const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
+(function swInit() {
+  if (SW_NO && 'serviceWorker' in navigator && 'caches' in window) {  // escape hatch: drop the worker and its cache in this browser
+    navigator.serviceWorker.getRegistrations().then(rs => Promise.all(rs.map(r => r.unregister())))
+      .then(() => caches.keys()).then(ks => Promise.all(ks.filter(k => k.startsWith('shell-')).map(k => caches.delete(k))))
+      .catch(() => {}).finally(() => shellBar('已停用本机网页缓存；去掉地址里的 ?nosw 再打开即恢复。', false));
+    return;
+  }
+  if (!SW_ON) return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    setTimeout(() => shellCheck(false), 5000);
+  });
+})();
+function shellBar(text, clickable) {
+  let b = document.getElementById('shell-bar');
+  if (!b) {
+    b = document.createElement('div'); b.id = 'shell-bar'; b.setAttribute('role', 'status');
+    b.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:50;max-width:calc(100% - 32px);padding:10px 16px;border-radius:8px;background:var(--accent);color:#fff;font-size:14px;box-shadow:0 2px 8px rgba(0,0,0,.25)';
+    document.body.appendChild(b);
+  }
+  b.textContent = text; b.style.cursor = clickable ? 'pointer' : 'default';
+  b.onclick = clickable ? () => location.reload() : () => b.remove();
+}
+// Version of the page in this browser's cache (fetchNew: download the page first).  Shows the bar when it is newer.
+let shellChecking = null;
+// Without the worker (old browser, ?nosw) only fetchNew works: it reads the version straight from the network copy.
+function shellCheck(fetchNew) {
+  const useCache = SW_ON && !!navigator.serviceWorker.controller;
+  if (!useCache && !fetchNew) return Promise.resolve(null);
+  return shellChecking = shellChecking || (async () => {
+    try {
+      const page = new URL('./', location.href).href, c = useCache ? await caches.open(SHELL_CACHE) : null; let text = null;
+      if (fetchNew) { const r = await fetch(page, { cache: 'no-cache', signal: timeoutSignal(20000) });
+        if (r.status === 200 && !r.redirected && (r.headers.get('content-type') || '').includes('text/html')) { if (c) await c.put(page, r.clone()); text = await r.text(); } }
+      if (text === null && c) { const hit = await c.match(page); if (hit) text = await hit.text(); }
+      if (text === null) return null;
+      const m = text.match(/const PAGE_VERSION = (\d+);/), v = m ? +m[1] : 0;
+      if (v > PAGE_VERSION) shellBar(`网页有新版本（第 ${v} 版，当前第 ${PAGE_VERSION} 版），点此刷新`, true);
+      return v;
+    } catch (e) { return null; } finally { shellChecking = null; }
+  })();
+}
+// The feed names the lowest page version that reads it correctly; an older page updates itself once.
+let pageNeedBusy = false;
+async function pageNeed(min) {
+  if (!(min > PAGE_VERSION) || pageNeedBusy) return;
+  pageNeedBusy = true;
+  try {
+    const v = await shellCheck(true);
+    let last = 0; try { last = +sessionStorage.getItem('v6_page_need_reload') || 0; } catch (e) {}
+    if (v >= min && Date.now() - last > 300000) { try { sessionStorage.setItem('v6_page_need_reload', String(Date.now())); } catch (e) {} location.reload(); return; }
+    shellBar(`实时数据需要第 ${min} 版网页，当前第 ${PAGE_VERSION} 版；请稍后刷新。`, true);
+  } finally { pageNeedBusy = false; }
 }
 </script>
 </body>
