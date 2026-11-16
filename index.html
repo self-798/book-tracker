@@ -1186,11 +1186,11 @@ function drawTide2() {
 let STRAT = (() => { try { return localStorage.getItem('v6_strat') === 'TIDE2' ? 'TIDE2' : 'KEEL'; } catch (e) { return 'KEEL'; } })();
 let T2_ACTIVE = false;
 if (STRAT === 'TIDE2') { TRACK.range = 'all'; setTimeout(() => document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === 'all')), 0); }
-const T2_KEEL_ONLY = ['timeline-card', 'decisions-card', 'attrib-card', 'runtime-card', 'latency-live-card', 'intraday-card', 'pos-card', 'legs-card',
+const T2_KEEL_ONLY = ['timeline-card', 'decisions-card', 'attrib-card', 'runtime-card', 'latency-live-card', 'pos-card', 'legs-card',
   'vol-card', 'dhist-card', 'h4-card', 'histpos-card'];
 function t2Data(D) {
   const T = D?.tide2; if (!T || !T.nav?.length) return null;
-  return { ...D, nav: T.nav, paper_start: T.paper_start, paper_seeded_until: T.paper_seeded_until, strategy: 'TIDE2', iterations: [], model_intraday: null,
+  return { ...D, nav: T.nav, paper_start: T.paper_start, paper_seeded_until: T.paper_seeded_until, strategy: 'TIDE2', iterations: [], model_intraday: FEED?.tide2?.model?.intraday || null,
     positions: null, position_history: [], v6_freeze: T.paper_start };
 }
 function t2Feed(F) {
@@ -1224,9 +1224,9 @@ function t2Wrap(fn, kind) {          // kind: undefined = strategy chart (TIDE2 
     try { DATA = td; FEED = t2Feed(f); return fn.apply(this, a); } finally { DATA = d; FEED = f; T2_ACTIVE = false; T2_RAW = null; }
   };
 }
-for (const n of ['drawNav', 'drawTrack', 'drawLiveChart', 'drawWallet', 'drawPerf', 'drawMonthly'])
+for (const n of ['drawNav', 'drawTrack', 'drawLiveChart', 'drawWallet', 'drawPerf', 'drawMonthly', 'drawIntraday'])
   globalThis[n] = t2Wrap(globalThis[n]);
-for (const n of ['drawPositions', 'drawHistory', 'drawDetail', 'drawRuntime', 'drawIntraday', 'drawTimeline', 'drawAttrib', 'drawLatencyCurrent', 'drawFills'])
+for (const n of ['drawPositions', 'drawHistory', 'drawDetail', 'drawRuntime', 'drawTimeline', 'drawAttrib', 'drawLatencyCurrent', 'drawFills'])
   if (typeof globalThis[n] === 'function') globalThis[n] = t2Wrap(globalThis[n], 'skip');
 for (const n of ['drawStatus', 'drawRisk', 'drawOrders', 'drawCost', 'drawLatency', 'drawFeedStatus'])
   if (typeof globalThis[n] === 'function') globalThis[n] = t2Wrap(globalThis[n], 'shared');
