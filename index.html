@@ -210,6 +210,8 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div style="position:relative;height:240px"><canvas id="acctbal"></canvas></div>
       <h3 style="font-size:14px;margin:12px 0 6px">分策略累计盈亏（U，实盘以来）</h3>
       <div style="position:relative;height:200px"><canvas id="acctpnl"></canvas></div>
+      <div class="sub" id="acct-range-txt" style="margin:10px 0 4px"></div>
+      <div style="position:relative;height:56px;touch-action:none"><canvas id="acctnav" role="img" aria-label="全部历史账户余额缩略图，拖动选择区间"></canvas></div>
       <div class="note" id="acct-chart-note"></div>
     </div>
 
@@ -1290,32 +1292,77 @@ document.getElementById('stratsel').addEventListener('change', e => {
   document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === TRACK.range));
   if (DATA) render(); window.scrollTo({ top: 0 });
 });
-let ACCT_RANGE = 'all';
+const ACCT = { a: null, b: null, preset: 'all' };      // selected range (ms); null = whole history
+let ACCT_RAF = 0;
+function acctPoints() { return (FEED?.account_curve?.points || []).map(p => [Date.parse(p[0]), ...p.slice(1)]).filter(p => Number.isFinite(p[0])); }
+function acctWindow(P) {
+  const first = P[0][0], last = P[P.length - 1][0], now = Date.now();
+  if (ACCT.preset) { const f = { '1d': now - 864e5, '1w': now - 7 * 864e5, all: first }[ACCT.preset]; return [Math.max(first, f), last]; }
+  let a = Math.max(first, ACCT.a ?? first), b = Math.min(last, ACCT.b ?? last); if (b - a < 36e5) b = Math.min(last, a + 36e5); return [a, b];
+}
 function drawAcctCharts() {
-  const C = FEED?.account_curve?.points || []; if (!C.length || !window.Chart) return;
-  const now = Date.now(), from = { '1d': now - 864e5, '1w': now - 7 * 864e5, all: 0 }[ACCT_RANGE];
-  const P = C.map(p => [Date.parse(p[0]), ...p.slice(1)]).filter(p => p[0] >= from);
-  if (!P.length) return;
-  const labels = P.map(p => utcLabel(p[0])), grid = css('--grid'), tx = css('--text-2');
+  const P = acctPoints(); if (!P.length || !window.Chart) return;
+  const [wa, wb] = acctWindow(P);
+  const k0 = Math.max(0, P.findIndex(p => p[0] >= wa) - 1), S = P.filter((p, i) => i >= k0 && p[0] <= wb);
+  if (!S.length) return;
+  const labels = S.map(p => utcLabel(p[0])), grid = css('--grid'), tx = css('--text-2');
   const base0 = { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: true, labels: { color: tx, boxWidth: 12 } } },
     scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx, callback: v => v + 'U' }, grid: { color: grid } } } };
   charts.acctbal && charts.acctbal.destroy(); charts.acctpnl && charts.acctpnl.destroy();
-  const t2on = P.some(p => p[3] !== 0);
+  const t2on = S.some(p => p[3] !== 0), p0 = S[0];
   charts.acctbal = new Chart($('#acctbal'), { type: 'line', data: { labels, datasets: [
-      { label: '账户权益（合计）', data: P.map(p => p[1]), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
-      ...(t2on ? [{ label: 'KEEL 权益', data: P.map(p => p[2]), borderColor: css('--paper'), borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 }] : [])] },
+      { label: '账户权益（合计）', data: S.map(p => p[1]), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
+      ...(t2on ? [{ label: 'KEEL 权益', data: S.map(p => p[2]), borderColor: css('--paper'), borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 }] : [])] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `${c.dataset.label} ${(+c.raw).toFixed(2)}U` } } } } });
-  const p0 = P[0];
   charts.acctpnl = new Chart($('#acctpnl'), { type: 'line', data: { labels, datasets: [
-      { label: '账户合计', data: P.map(p => p[4] - p0[4]), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
-      { label: 'KEEL', data: P.map(p => p[5] - p0[5]), borderColor: css('--paper'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 },
-      { label: 'TIDE2', data: P.map(p => p[3] - p0[3]), borderColor: css('--accent'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
+      { label: '账户合计', data: S.map(p => p[4] - p0[4]), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
+      { label: 'KEEL', data: S.map(p => p[5] - p0[5]), borderColor: css('--paper'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 },
+      { label: 'TIDE2', data: S.map(p => p[3] - p0[3]), borderColor: css('--accent'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `${c.dataset.label} ${(c.raw >= 0 ? '+' : '') + (+c.raw).toFixed(2)}U` } } } } });
-  $('#acct-chart-note').textContent = `每 5 分钟一点（与"实盘净值与盈亏"同一个钱包快照）。账户权益 = 钱包余额 + 未平仓盈亏，出入金会让这条线跳动；下面的盈亏图已剔除出入金，从所选区间第一个点起算。` +
+  const hrs = (S[S.length - 1][0] - S[0][0]) / 36e5;
+  $('#acct-range-txt').textContent = `区间：${bj(S[0][0])} → ${bj(S[S.length - 1][0])}（北京时间，${hrs < 48 ? hrs.toFixed(1) + ' 小时' : (hrs / 24).toFixed(1) + ' 天'}）· 下面的缩略图是全部历史：拖窗口中间平移，拖两边改起点 / 终点，在空白处按住拖一段可重新框选`;
+  drawAcctNav(P, S[0][0], S[S.length - 1][0]);
+  $('#acct-chart-note').textContent = `每 5 分钟一点（与"实盘净值与盈亏"同一个钱包快照）。账户权益 = 钱包余额 + 未平仓盈亏，出入金会让这条线跳动；盈亏图已剔除出入金，从所选区间第一个点起算。` +
     `TIDE2 的盈亏按真实成交分账、按标记价计未平仓，KEEL = 账户 − TIDE2。TIDE2 上线（2026-11-16 23:12 北京）之前账户只有 KEEL。`;
-  document.querySelectorAll('#acct-range button').forEach(b => b.onclick = () => {
-    ACCT_RANGE = b.dataset.r; document.querySelectorAll('#acct-range button').forEach(x => x.classList.toggle('on', x === b)); drawAcctCharts(); });
+  document.querySelectorAll('#acct-range button').forEach(btn => { btn.classList.toggle('on', btn.dataset.r === ACCT.preset); btn.onclick = () => {
+    ACCT.preset = btn.dataset.r; ACCT.a = ACCT.b = null; drawAcctCharts(); }; });
 }
+function drawAcctNav(P, wa, wb) {
+  const c = $('#acctnav'), box = c.parentElement.getBoundingClientRect(); if (!box.width) return;
+  const dpr = devicePixelRatio || 1; c.width = box.width * dpr; c.height = box.height * dpr; c.style.width = box.width + 'px'; c.style.height = box.height + 'px';
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); const w = box.width, h = box.height; g.clearRect(0, 0, w, h);
+  const t0 = P[0][0], t1 = P[P.length - 1][0]; let lo = Infinity, hi = -Infinity; P.forEach(p => { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }); if (hi === lo) hi = lo + 1;
+  const X = t => (t - t0) / Math.max(1, t1 - t0) * w, Y = v => h - 4 - (v - lo) / (hi - lo) * (h - 8);
+  g.strokeStyle = css('--grid'); g.lineWidth = 1; g.strokeRect(0.5, 0.5, w - 1, h - 1);
+  g.strokeStyle = css('--text-2'); g.lineWidth = 1; g.beginPath();
+  const st = Math.max(1, Math.floor(P.length / (w * 1.5))); for (let i = 0; i < P.length; i += st) { const x = X(P[i][0]), y = Y(P[i][1]); i ? g.lineTo(x, y) : g.moveTo(x, y); } g.stroke();
+  const xa = X(wa), xb = X(wb), acc = css('--long');
+  g.fillStyle = acc + '26'; g.fillRect(xa, 0, Math.max(2, xb - xa), h); g.fillStyle = acc; g.fillRect(xa - 2, 0, 4, h); g.fillRect(xb - 2, 0, 4, h);
+  c._nav = { t0, t1, w, xa, xb };
+}
+(function acctNavEvents() {
+  const c = document.getElementById('acctnav'); if (!c) return; let drag = null;
+  const tAt = e => { const n = c._nav, r = c.getBoundingClientRect(); return n.t0 + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (n.t1 - n.t0); };
+  const hit = e => { const n = c._nav, x = e.clientX - c.getBoundingClientRect().left; return Math.abs(x - n.xa) < 8 ? 'a' : Math.abs(x - n.xb) < 8 ? 'b' : (x > n.xa && x < n.xb) ? 'move' : 'new'; };
+  const redraw = () => { cancelAnimationFrame(ACCT_RAF); ACCT_RAF = requestAnimationFrame(() => { try { drawAcctCharts(); } catch (e) { console.error(e); } }); };
+  c.addEventListener('pointerdown', e => {
+    if (!c._nav) return; const P = acctPoints(); if (!P.length) return; const [wa, wb] = acctWindow(P), t = tAt(e), k = hit(e);
+    ACCT.preset = null; ACCT.a = wa; ACCT.b = wb; drag = { k, t, a: wa, b: wb }; c.setPointerCapture(e.pointerId);
+  });
+  c.addEventListener('pointermove', e => {
+    if (!c._nav) return;
+    if (!drag) { const k = hit(e); c.style.cursor = k === 'a' || k === 'b' ? 'ew-resize' : k === 'move' ? 'grab' : 'crosshair'; return; }
+    const t = tAt(e), n = c._nav, min = 36e5;
+    if (drag.k === 'a') ACCT.a = Math.min(t, ACCT.b - min);
+    else if (drag.k === 'b') ACCT.b = Math.max(t, ACCT.a + min);
+    else if (drag.k === 'move') { const len = drag.b - drag.a; ACCT.a = Math.max(n.t0, Math.min(n.t1 - len, drag.a + (t - drag.t))); ACCT.b = ACCT.a + len; c.style.cursor = 'grabbing'; }
+    else { ACCT.a = Math.min(drag.t, t); ACCT.b = Math.max(drag.t, t); if (ACCT.b - ACCT.a < min) ACCT.b = ACCT.a + min; }
+    redraw();
+  });
+  const end = () => { drag = null; };
+  c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+  addEventListener('resize', () => { if (TAB === 'tide2') redraw(); });
+})();
 function drawAcct() {
   const W = FEED?.live_wallet, T = FEED?.tide2, R = FEED?.risk, S = FEED?.status, L = T?.ledger || {};
   $('#acct-card').hidden = !W; if (!W) return;
