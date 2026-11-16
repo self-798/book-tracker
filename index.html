@@ -442,7 +442,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
   </div>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="chart.umd.min.js?v=4.4.1"></script>
 <script>
 const KEY = 'v6_site_key';
 const $ = s => document.querySelector(s);
@@ -502,24 +502,50 @@ async function openEnvelope(env, pw) {
 }
 async function decrypt(pw, fresh = false) {
   if (!ENC || fresh) {
-    const response = await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store', signal: timeoutSignal(20000) });
+    const response = await fetch('data.enc.json', { cache: 'no-cache', signal: timeoutSignal(20000) });   // 304 when unchanged
     if (!response.ok) throw new Error('snapshot unavailable');
     ENC = await response.json(); cacheEnv('v6_cache_data', ENC);
   }
   return openEnvelope(ENC, pw);
 }
+// ---- minute feed + hourly history file (2026-11-17): hist points before the cutoff, then the minute file's points
+let HIST = null;
+function mergeHist(feed, H) {
+  const cut = feed.hist.cutoff.slice(0, 19);
+  for (const [path, pts] of Object.entries(H.curves || {})) {
+    let o = feed; for (const k of path.split('.')) o = o?.[k];
+    if (!o || !Array.isArray(o.points) || o.hist_path !== path) continue;
+    o.points = pts.filter(p => p[0].slice(0, 19) < cut).concat(o.points); delete o.hist_path;
+  }
+  return feed;
+}
+async function withHist(feed, url, pw) {
+  const h = feed.hist; if (!h) return feed;                 // channel B and older feeds are complete
+  if (!HIST || HIST.cutoff < h.cutoff) {
+    const u = new URL(h.file || 'hist.enc.json', new URL(url, location.href)); u.search = 'id=' + encodeURIComponent(h.id);
+    const r = await fetch(u, { signal: timeoutSignal(30000) });   // one URL per version: the browser cache serves repeats
+    if (!r.ok) throw new Error('hist HTTP ' + r.status);
+    const env = await r.json(), x = await openEnvelope(env, pw);
+    if (x.feed !== 'v6_live_hist' || x.cutoff < h.cutoff) throw new Error('hist out of date');
+    HIST = x; cacheEnv('v6_cache_hist', env);
+  }
+  return mergeHist(feed, HIST);
+}
 async function feedFrom(url, pw) {
-  const response = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store', signal: timeoutSignal(30000) });
+  // Channel B (GitHub raw, 5-minute CDN cache) keeps its time stamp; S3 answers 304 itself when nothing changed.
+  const bust = url === FEED_B ? (url.includes('?') ? '&' : '?') + 't=' + Date.now() : '';
+  const response = await fetch(url + bust, { cache: bust ? 'no-store' : 'no-cache', signal: timeoutSignal(30000) });
   if (!response.ok) throw new Error('HTTP ' + response.status);
-  const env = await response.json(), feed = await openEnvelope(env, pw);
+  const env = await response.json(); let feed = await openEnvelope(env, pw);
   if (feed.feed !== 'v6_live_feed') throw new Error('not a feed');
+  feed = await withHist(feed, url, pw);
   cacheEnv('v6_cache_feed', env);
   return feed;
 }
 async function loadFeed(pw) {
   // Only a config that names channel A is kept; a failed or empty fetch is retried on the next refresh.
   if (!LIVE_CFG?.a_url) {
-    try { const r = await fetch('live_config.json?t=' + Date.now(), { cache: 'no-store', signal: timeoutSignal(10000) }); const cfg = r.ok ? await r.json() : null; if (cfg?.a_url) LIVE_CFG = cfg; } catch (e) { /* use the default below */ }
+    try { const r = await fetch('live_config.json', { cache: 'no-cache', signal: timeoutSignal(10000) }); const cfg = r.ok ? await r.json() : null; if (cfg?.a_url) LIVE_CFG = cfg; } catch (e) { /* use the default below */ }
   }
   const tried = [];
   for (const [name, url] of [['A', LIVE_CFG?.a_url || FEED_A_DEFAULT], ['B', FEED_B]]) {
@@ -561,7 +587,9 @@ async function openFromCache(pw) {
   try {
     const d = JSON.parse(localStorage.getItem('v6_cache_data') || 'null'); if (!d) return false;
     const data = await openEnvelope(d, pw); let feed = null;
-    try { const f = JSON.parse(localStorage.getItem('v6_cache_feed') || 'null'); if (f) { feed = await openEnvelope(f, pw); if (feed.feed !== 'v6_live_feed') feed = null; } } catch (e) {}
+    try { const f = JSON.parse(localStorage.getItem('v6_cache_feed') || 'null'); if (f) { feed = await openEnvelope(f, pw); if (feed.feed !== 'v6_live_feed') feed = null;
+      else if (feed.hist) { const he = JSON.parse(localStorage.getItem('v6_cache_hist') || 'null'), hx = he && await openEnvelope(he, pw);
+        if (hx && hx.feed === 'v6_live_hist' && hx.cutoff >= feed.hist.cutoff) { HIST = hx; mergeHist(feed, hx); } else feed = null; } } } catch (e) { feed = null; }
     DATA = data; ENC = d; if (feed) { FEED = feed; FEED_SOURCE = '本地缓存'; }
     sessionPassword = pw; $('#gate').style.display = 'none'; $('#app').style.display = 'block';
     applyFeed(); render();
@@ -578,7 +606,7 @@ async function unlock(pw, remember) {
   try { DATA = await decrypt(pw, cached); } catch (e) {
     if (cached) { $('#refresh-status').textContent = '暂时取不到最新数据，正在显示本机缓存的上次数据；稍后自动重试。'; clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000); return; }
     $('#err').textContent = '密钥不对，或者数据暂时取不到。'; store(false, null); return; }
-  if (remember) store(false, pw); else { try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); } catch (e) {} }
+  if (remember) { store(false, pw); cacheEnv('v6_cache_data', ENC); } else { try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); localStorage.removeItem('v6_cache_hist'); } catch (e) {} }
   sessionPassword = pw;
   $('#gate').style.display = 'none'; $('#app').style.display = 'block';
   try { applyFeed(); render(); } catch (e) { console.error(e); }      // daily data first
@@ -588,7 +616,7 @@ async function unlock(pw, remember) {
   clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000);
 }
 $('#f').addEventListener('submit', e => { e.preventDefault(); unlock($('#pw').value.trim(), $('#rem').checked); });
-$('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); } catch (e) {} location.reload(); });
+$('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); localStorage.removeItem('v6_cache_hist'); } catch (e) {} location.reload(); });
 const saved = store(true); if (saved) unlock(saved, true);
 
 // The real-time feed (S3, ~40 KB) refreshes every minute on its own; the daily snapshot (GitHub Pages, ~100 KB, changes a
