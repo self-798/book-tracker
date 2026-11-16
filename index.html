@@ -127,7 +127,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     </div>
 
     <nav class="tabs" id="tabs" aria-label="页面">
-      <button data-tab="overview" class="on">概览</button><button data-tab="live">实盘</button><button data-tab="model">模型</button><button data-tab="exec">执行</button><button data-tab="risk">风险</button><button data-tab="tide2">TIDE2</button>
+      <button data-tab="overview" class="on">概览</button><button data-tab="live">实盘</button><button data-tab="model">模型</button><button data-tab="exec">执行</button><button data-tab="risk">风险</button><button data-tab="tide2">账户总览</button>
     </nav>
 
     <div class="card" id="status-card">
@@ -199,6 +199,12 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="scroll"><table id="risk-jobs"></table></div>
       <h3 style="font-size:14px;margin:18px 0 6px">最近 24 小时告警（同类合并）</h3>
       <div class="scroll"><table id="risk-alerts"></table></div>
+    </div>
+
+    <div class="card" id="acct-card" hidden>
+      <div class="row"><h2 style="margin:0">账户总览（按策略）</h2><span class="sub" id="acct-meta"></span></div>
+      <div class="scroll"><table id="acct-tab"></table></div>
+      <div class="note" id="acct-note"></div>
     </div>
 
     <div class="card" id="tide2-card" hidden>
@@ -585,7 +591,7 @@ function render() {
   $('#tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${pct(v)}</div><div class="n">${n}</div></div>`).join('');
   drawNav($('#range button.on')?.dataset.r || 'all'); drawPositions(); drawHistory(); drawMonthly(); drawRuntime(); drawIntraday();
   drawTrack(); drawFeedStatus(); drawDetail(); drawWallet(); drawCost(); drawLiveChart(); applyView();
-  for (const f of [drawStatus, drawTimeline, drawRisk, drawAttrib, drawOrders, drawLatency, drawPerf, drawTide2]) { try { f(); } catch (e) { console.error(f.name, e); } }
+  for (const f of [drawStatus, drawTimeline, drawRisk, drawAttrib, drawOrders, drawLatency, drawPerf, drawTide2, drawAcct]) { try { f(); } catch (e) { console.error(f.name, e); } }
   applyTab();
   document.querySelectorAll('#range button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#range button').forEach(x => x.classList.toggle('on', x === b)); drawNav(b.dataset.r);
@@ -1012,7 +1018,7 @@ function drawLiveChart() {
 }
 
 // ============================================================== site 2.0: tabs, status, risk, timeline, attribution, orders, perf
-const TAB_OF = { 't2-live-card': 'live', 'tide2-card': 'tide2', 'status-card': 'overview', 'kpi-card': 'overview', 'track-card': 'overview', 'timeline-card': 'overview',
+const TAB_OF = { 'acct-card': 'tide2', 't2-live-card': 'live', 'tide2-card': 'tide2', 'status-card': 'overview', 'kpi-card': 'overview', 'track-card': 'overview', 'timeline-card': 'overview',
   'livechart-card': 'live', 'wallet-card': 'live', 'attrib-card': 'live', 'runtime-card': 'live', 'latency-live-card': 'live',
   'tiles': 'model', 'nav-card': 'model', 'perf-card': 'model', 'intraday-card': 'model', 'pos-card': 'model', 'legs-card': 'model', 'vol-card': 'model',
   'dhist-card': 'model', 'h4-card': 'model', 'histpos-card': 'model', 'monthly-card': 'model',
@@ -1186,7 +1192,7 @@ function drawTide2() {
 let STRAT = (() => { try { return localStorage.getItem('v6_strat') === 'TIDE2' ? 'TIDE2' : 'KEEL'; } catch (e) { return 'KEEL'; } })();
 let T2_ACTIVE = false;
 if (STRAT === 'TIDE2') { TRACK.range = 'all'; setTimeout(() => document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === 'all')), 0); }
-const T2_KEEL_ONLY = ['timeline-card', 'decisions-card', 'attrib-card', 'runtime-card', 'latency-live-card', 'pos-card', 'legs-card',
+const T2_KEEL_ONLY = ['decisions-card', 'attrib-card', 'runtime-card', 'latency-live-card', 'pos-card', 'legs-card',
   'vol-card', 'dhist-card', 'h4-card', 'histpos-card'];
 function t2Data(D) {
   const T = D?.tide2; if (!T || !T.nav?.length) return null;
@@ -1195,7 +1201,7 @@ function t2Data(D) {
 }
 function t2Feed(F) {
   const T = F?.tide2; if (!F) return F;
-  return { ...F, __t2: { base: T?.base_usd || 5000 }, model: null, positions_detail: null, timeline: null, attribution: null,
+  return { ...F, __t2: { base: T?.base_usd || 5000 }, model: null, positions_detail: null, timeline: T?.timeline || null, attribution: null,
     model_curve: t2Curve(DATA?.tide2?.track, T?.model_curve), live_curve: T?.live_curve || null, live_wallet: T?.live_wallet || null, perf: T?.perf || null,
     sizing: F.sizing ? { ...F.sizing, iterations: [] } : F.sizing };
 }
@@ -1224,11 +1230,11 @@ function t2Wrap(fn, kind) {          // kind: undefined = strategy chart (TIDE2 
     try { DATA = td; FEED = t2Feed(f); return fn.apply(this, a); } finally { DATA = d; FEED = f; T2_ACTIVE = false; T2_RAW = null; }
   };
 }
-for (const n of ['drawNav', 'drawTrack', 'drawLiveChart', 'drawWallet', 'drawPerf', 'drawMonthly', 'drawIntraday'])
+for (const n of ['drawNav', 'drawTrack', 'drawLiveChart', 'drawWallet', 'drawPerf', 'drawMonthly', 'drawIntraday', 'drawTimeline'])
   globalThis[n] = t2Wrap(globalThis[n]);
-for (const n of ['drawPositions', 'drawHistory', 'drawDetail', 'drawRuntime', 'drawTimeline', 'drawAttrib', 'drawLatencyCurrent', 'drawFills'])
+for (const n of ['drawPositions', 'drawHistory', 'drawDetail', 'drawRuntime', 'drawAttrib', 'drawLatencyCurrent', 'drawFills'])
   if (typeof globalThis[n] === 'function') globalThis[n] = t2Wrap(globalThis[n], 'skip');
-for (const n of ['drawStatus', 'drawRisk', 'drawOrders', 'drawCost', 'drawLatency', 'drawFeedStatus'])
+for (const n of ['drawStatus', 'drawRisk', 'drawOrders', 'drawCost', 'drawLatency', 'drawFeedStatus', 'drawAcct'])
   if (typeof globalThis[n] === 'function') globalThis[n] = t2Wrap(globalThis[n], 'shared');
 const keelRender = render;
 render = function () {
@@ -1264,9 +1270,7 @@ function stratChrome() {
   $('#title').textContent = t2 ? 'TIDE2 · 跟踪' : 'KEEL 龙骨 · 跟踪';
   const wh = document.querySelector('#wallet-card h2'); if (wh) wh.textContent = t2 ? `TIDE2 实盘账本（按真实成交分账，每分钟；钱包余额为记账保证金 ${FEED?.tide2?.capital_usd ?? '—'}U，下单基数 ${FEED?.tide2?.base_usd ?? '—'}U）` : '实盘账户（币安 USDC 合约，每 5 分钟）';
   document.querySelectorAll('#strat button').forEach(b => b.classList.toggle('on', b.dataset.s === (t2 ? 'TIDE2' : 'KEEL')));
-  const tb = document.querySelector('#tabs button[data-tab="tide2"]'); if (tb) tb.style.display = t2 ? 'none' : '';
-  TAB_OF['tide2-card'] = t2 ? 'model' : 'tide2';
-  if (t2 && TAB === 'tide2') { TAB = 'model'; }
+  TAB_OF['tide2-card'] = t2 ? 'model' : '-';
   for (const id of T2_KEEL_ONLY) { const el = document.getElementById(id); if (el && t2 && !el.hidden) { el.hidden = true; T2_HID.add(id); } }
   const lv = !!FEED?.tide2?.live_curve?.points?.length;
   $('#t2-live-card').hidden = !(t2 && !lv);
@@ -1279,6 +1283,32 @@ document.querySelectorAll('#strat button').forEach(b => b.addEventListener('clic
   document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === TRACK.range));
   if (DATA) render(); window.scrollTo({ top: 0 });
 }));
+function drawAcct() {
+  const W = FEED?.live_wallet, T = FEED?.tide2, R = FEED?.risk, S = FEED?.status, L = T?.ledger || {};
+  $('#acct-card').hidden = !W; if (!W) return;
+  const A = W.account || { equity: W.equity, pnl_since_live: W.pnl_since_live, pnl_today: W.pnl_today };
+  const t2live = !!(L.mode === 'live' && L.live?.active), B = t2live ? L.live : null;
+  const t2g = B ? Object.values(B.notional || {}).reduce((a, x) => a + Math.abs(x), 0) : 0;
+  const cap2 = T?.capital_usd ?? L.capital_usd ?? null, adj = W.tide2_adjust || { pnl_since_live: 0, pnl_today: 0 };
+  const capK = SZ().capital;
+  const fund = (() => { const p = FEED?.live_curve?.points; return p?.length ? p[p.length - 1][5] : null; })();
+  const bar = (v, lim) => lim ? ` <span class="sub">${(Math.max(0, v) / lim * 100).toFixed(0)}%</span>` : '';
+  const DDk = R?.drawdown, ddStop = SZ().dd_stop;
+  const stopK = S ? (S.halted ? '<span class="badge r">单日熔断</span>' : DDk?.latched ? '<span class="badge r">回撤止损</span>' :
+    `今日亏损 ${Math.max(0, S.daily_loss ?? 0).toFixed(0)} / ${(S.daily_loss_stop ?? 0).toFixed(0)}U · 回撤 ${DDk ? pct(Math.min(0, DDk.dd ?? 0), 1) : '—'}${ddStop ? ' / −' + (ddStop * 100).toFixed(0) + '%' : ''}`) : '—';
+  const stopT = B ? (B.latched ? '<span class="badge r">回撤止损</span>' : B.halted_day ? '<span class="badge y">只减不加</span>' : `今日亏损 ${Math.max(0, -(B.day_pnl ?? 0)).toFixed(0)} / ${(L.daily_stop_usd ?? 0).toFixed(0)}U · 回撤 ${(B.dd ?? 0).toFixed(1)} / ${(L.dd_stop_usd ?? 0).toFixed(0)}U`) : (L.mode ? '影子，未下单' : '—');
+  const rows = [
+    ['KEEL', `${capK != null ? (+capK).toFixed(0) + 'U' : '—'}`, (+W.equity).toFixed(2) + 'U', uu(W.pnl_today), uu(W.pnl_since_live), fund != null ? pct(fund - 1, 2) + '（单位净值）' : '—', (R ? (R.gross - t2g).toFixed(0) : '—') + 'U', stopK],
+    ['TIDE2', cap2 != null ? `${(+cap2).toFixed(0)}U（记账）` : '—', cap2 != null ? (cap2 + (+adj.pnl_since_live || 0)).toFixed(2) + 'U' : '—', uu(adj.pnl_today), uu(adj.pnl_since_live),
+      cap2 ? pct((+adj.pnl_since_live || 0) / cap2, 2) + '（占记账保证金）' : '—', t2g.toFixed(0) + 'U', stopT],
+    ['<b>账户合计</b>', '—', `<b>${(+A.equity).toFixed(2)}U</b>`, `<b>${uu(A.pnl_today)}</b>`, `<b>${uu(A.pnl_since_live)}</b>`, '—', `<b>${R ? R.gross.toFixed(0) : '—'}U</b>`,
+      R ? `保证金占用 ${pp(R.margin_use, 1)}` : '—']];
+  $('#acct-tab').innerHTML = '<tr><th>策略</th><th>本金</th><th>权益</th><th>今日盈亏</th><th>上线以来盈亏</th><th>收益率</th><th>持仓名义</th><th>风控</th></tr>' +
+    rows.map(r => `<tr>${r.map((c, i) => `<td${i === 7 ? ' style="min-width:200px;white-space:normal"' : ''}>${c}</td>`).join('')}</tr>`).join('');
+  $('#acct-meta').textContent = `钱包快照 ${bj(W.observed_at_utc)}（每 5 分钟）· TIDE2 账本 ${fmtAge(ageS(L.updated_utc))}`;
+  $('#acct-note').textContent = `账户只有一个：KEEL 和 TIDE2 共用保证金，交易所只看到两者合并后的净持仓。TIDE2 的盈亏按真实成交分账（TIDE2 页"实盘账本"），KEEL = 账户 − TIDE2，所以 KEEL + TIDE2 = 账户合计。` +
+    `TIDE2 的 ${cap2 ?? '—'}U 是记账保证金，只用来算 TIDE2 自己的收益率，没有从账户里划出，KEEL 的本金和杠杆不变。今日从北京 08:00（UTC 00:00）起算。`;
+}
 function drawAttrib() {
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
   const sc = A.score;
