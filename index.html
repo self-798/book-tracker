@@ -1262,7 +1262,7 @@ function t2Notes() {
 function stratChrome() {
   const t2 = STRAT === 'TIDE2' && !!t2Data(DATA);
   $('#title').textContent = t2 ? 'TIDE2 · 跟踪' : 'KEEL 龙骨 · 跟踪';
-  const wh = document.querySelector('#wallet-card h2'); if (wh) wh.textContent = t2 ? 'TIDE2 实盘账本（按真实成交分账，每分钟；钱包余额为下单基数）' : '实盘账户（币安 USDC 合约，每 5 分钟）';
+  const wh = document.querySelector('#wallet-card h2'); if (wh) wh.textContent = t2 ? `TIDE2 实盘账本（按真实成交分账，每分钟；钱包余额为记账保证金 ${FEED?.tide2?.capital_usd ?? '—'}U，下单基数 ${FEED?.tide2?.base_usd ?? '—'}U）` : '实盘账户（币安 USDC 合约，每 5 分钟）';
   document.querySelectorAll('#strat button').forEach(b => b.classList.toggle('on', b.dataset.s === (t2 ? 'TIDE2' : 'KEEL')));
   const tb = document.querySelector('#tabs button[data-tab="tide2"]'); if (tb) tb.style.display = t2 ? 'none' : '';
   TAB_OF['tide2-card'] = t2 ? 'model' : 'tide2';
