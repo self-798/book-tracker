@@ -522,12 +522,19 @@ function mergeHist(feed, H) {
 async function withHist(feed, url, pw) {
   const h = feed.hist; if (!h) return feed;                 // channel B and older feeds are complete
   if (!HIST || HIST.cutoff < h.cutoff) {
-    const u = new URL(h.file || 'hist.enc.json', new URL(url, location.href)); u.search = 'id=' + encodeURIComponent(h.id);
-    const r = await fetch(u, { signal: timeoutSignal(30000) });   // one URL per version: the browser cache serves repeats
-    if (!r.ok) throw new Error('hist HTTP ' + r.status);
-    const env = await r.json(), x = await openEnvelope(env, pw);
-    if (x.feed !== 'v6_live_hist' || x.cutoff < h.cutoff) throw new Error('hist out of date');
-    HIST = x; cacheEnv('v6_cache_hist', env);
+    try {
+      const u = new URL(h.file || 'hist.enc.json', new URL(url, location.href)); u.search = 'id=' + encodeURIComponent(h.id);
+      const r = await fetch(u, { signal: timeoutSignal(30000) });   // one URL per version: the browser cache serves repeats
+      if (!r.ok) throw new Error('hist HTTP ' + r.status);
+      const env = await r.json(), x = await openEnvelope(env, pw);
+      if (x.feed !== 'v6_live_hist' || x.cutoff < h.cutoff) throw new Error('hist out of date');
+      HIST = x; cacheEnv('v6_cache_hist', env);
+    } catch (e) {
+      // Keep the minute data rather than losing the whole feed: recent points, after an older history when this browser has one
+      // (a gap between the two cutoffs); the status line says so.  The next refresh tries the history file again.
+      feed.__hist_missing = true;
+      if (!HIST) { for (const c of [feed.model_curve, feed.live_curve, feed.paper_curve, feed.account_curve, feed.tide2?.model_curve, feed.tide2?.live_curve]) if (c) delete c.hist_path; return feed; }
+    }
   }
   return mergeHist(feed, HIST);
 }
@@ -613,7 +620,8 @@ async function unlock(pw, remember) {
   try { applyFeed(); render(); } catch (e) { console.error(e); }      // daily data first
   try { await feedP; applyFeed(); } catch (e) { /* feed is optional */ }
   render();
-  $('#refresh-status').classList.remove('warn'); $('#refresh-status').textContent = '实时数据每 60 秒刷新，日频数据每 5 分钟刷新。';
+  $('#refresh-status').classList.toggle('warn', !!FEED?.__hist_missing); $('#refresh-status').textContent = '实时数据每 60 秒刷新，日频数据每 5 分钟刷新。' +
+    (FEED?.__hist_missing ? ' 历史曲线暂时取不到，图上只显示最近部分（下次刷新再取）。' : '');
   clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000);
 }
 $('#f').addEventListener('submit', e => { e.preventDefault(); unlock($('#pw').value.trim(), $('#rem').checked); });
@@ -641,7 +649,7 @@ async function refreshData(force = false) {
     applyFeed(); render();
     const freshness = feedFreshness(), ok = FEED_CHANNEL && freshness.valid && !freshness.expired;
     $('#refresh-status').classList.toggle('warn', !ok || !freshness.fresh || dailyFailed);
-    $('#refresh-status').textContent = `已刷新 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · 实时数据每 60 秒${ok ? '' : '（本次未取到）'}、日频数据每 5 分钟${dailyFailed ? '（日频本次失败，显示上次结果）' : ''}${FEED?.generated_at_utc !== prevFeed ? '' : ' · 实时数据尚无新版本'}`;
+    $('#refresh-status').textContent = `已刷新 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · 实时数据每 60 秒${ok ? '' : '（本次未取到）'}、日频数据每 5 分钟${dailyFailed ? '（日频本次失败，显示上次结果）' : ''}${FEED?.generated_at_utc !== prevFeed ? '' : ' · 实时数据尚无新版本'}${FEED?.__hist_missing ? ' · 历史曲线暂时取不到，图上只显示最近部分（下次刷新再取）' : ''}`;
   } catch (e) {
     $('#refresh-status').classList.add('warn');
     $('#refresh-status').textContent = '刷新暂时失败，正在显示上次成功取得的数据；稍后自动重试。';
@@ -1416,7 +1424,9 @@ function t2Notes() {
   $('#tracknote').textContent = `TIDE2，以纸面开始前一日（${D.paper_start} 之前）为 1。` +
     (tm.model_from || tm.approx_from ? `${D.paper_start} 到 ${bj(tm.ledger_from)}（北京）为 5 分钟回放：逐分钟各腿仓位 × 分钟收盘价（${bj(tm.model_from || tm.approx_from)} 之前为研究重建的仓位，之后为实时模型按存档数据每 5 分钟重算的仓位），已记录纸面收益的日子把当日残差线性摊到当日，使每日收盘等于纸面日收益；` : '') +
     `之后为纸面账本逐分钟（目标在发布当分钟按 1 分钟 VWAP 成交、不计手续费，1 + 盈亏 ÷ 下单基数 ${FEED?.__t2?.base ?? 5000}U），近 2 天逐分钟、更早每 5 分钟。` +
-    '实盘线在 TIDE2 开启实盘后出现（按真实成交分账，除以同一基数）。时间为北京时间。';
+    '实盘线在 TIDE2 开启实盘后出现（按真实成交分账，除以同一基数）。' +
+    '注意：2026-11-17 11:11（北京）之前实时模型用的 K 线是收盘后约 2 秒取的未定稿数据，11-17 04:00~08:51 的 FB-4k BTC 多单按完整数据不会开，' +
+    '所以这一段的分钟纸面线与实盘线和每日纸面记录（用完整数据）不一致；之后改用成交聚合 K 线。时间为北京时间。';
 }
 function stratChrome() {
   const t2 = STRAT === 'TIDE2' && !!t2Data(DATA);
@@ -1712,7 +1722,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 21;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 22;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
