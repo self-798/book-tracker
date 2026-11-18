@@ -998,10 +998,21 @@ function drawNav(r) {
     const isP = x[2] === 'paper', nextP = rows[i + 1] && rows[i + 1][2] === 'paper';
     bt.push(!isP ? e : null); pp.push(isP || nextP ? e : null);
   });
-  const estimate = completeIntradayEstimate(), estimated = Array(labels.length).fill(null);
+  const currentEstimate = completeIntradayEstimate();
+  const estimate = rows[rows.length - 1][0] === N[N.length - 1][0] ? currentEstimate : null;
+  const estimated = Array(labels.length).fill(null);
+  let navStatus = $('#nav-current');
+  if (!navStatus) {
+    navStatus = document.createElement('div'); navStatus.id = 'nav-current'; navStatus.className = 'note';
+    $('#navnote').before(navStatus);
+  }
+  navStatus.textContent = currentEstimate
+    ? `含盘中估算净值 ${currentEstimate.estimate.toFixed(6)} · 估值 ${bj(currentEstimate.model.asof_utc)}（北京）· 每 60 秒随实时数据刷新`
+    : `完整日截至 ${N[N.length - 1][0]}（UTC）· 盘中估算暂不可用，等待完整数据`;
+  navStatus.classList.toggle('warn', !currentEstimate);
   if (estimate && labels.length) {
     estimated[labels.length - 1] = e;
-    labels.push(`${estimate.model.trade_day_utc} 盘中`); bt.push(null); pp.push(null); dd.push(null);
+    labels.push(`${estimate.model.trade_day_utc} 盘中 ${bj(estimate.model.asof_utc)}`); bt.push(null); pp.push(null); dd.push(null);
     estimated.push(e * estimate.factor);
   }
   $('#estimate-legend').hidden = !estimate;
@@ -1729,7 +1740,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 25;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 26;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
