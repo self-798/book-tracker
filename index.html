@@ -1359,7 +1359,7 @@ let STRAT = (() => { try { return localStorage.getItem('v6_strat') === 'TIDE2' ?
 try { TAB = localStorage.getItem('v6_tab') || TAB; } catch (e) {} setTimeout(viewToHash, 0);
 let T2_ACTIVE = false;
 if (STRAT === 'TIDE2') { TRACK.range = 'all'; setTimeout(() => document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === 'all')), 0); }
-const T2_KEEL_ONLY = ['decisions-card', 'attrib-card', 'runtime-card', 'latency-live-card', 'pos-card', 'legs-card',
+const T2_KEEL_ONLY = ['decisions-card', 'runtime-card', 'latency-live-card', 'pos-card', 'legs-card',
   'vol-card', 'dhist-card', 'h4-card', 'histpos-card'];
 function t2Data(D) {
   const T = D?.tide2; if (!T || !T.nav?.length) return null;
@@ -1368,7 +1368,7 @@ function t2Data(D) {
 }
 function t2Feed(F) {
   const T = F?.tide2; if (!F) return F;
-  return { ...F, __t2: { base: T?.base_usd || 5000 }, model: null, positions_detail: null, timeline: T?.timeline || null, attribution: null,
+  return { ...F, __t2: { base: T?.base_usd || 5000 }, model: null, positions_detail: null, timeline: T?.timeline || null, attribution: T?.attribution || null,
     model_curve: t2Curve(DATA?.tide2?.track, T?.model_curve), live_curve: T?.live_curve || null, live_wallet: T?.live_wallet || null, perf: T?.perf || null,
     sizing: F.sizing ? { ...F.sizing, iterations: [] } : F.sizing };
 }
@@ -1397,9 +1397,9 @@ function t2Wrap(fn, kind) {          // kind: undefined = strategy chart (TIDE2 
     try { DATA = td; FEED = t2Feed(f); return fn.apply(this, a); } finally { DATA = d; FEED = f; T2_ACTIVE = false; T2_RAW = null; }
   };
 }
-for (const n of ['drawNav', 'drawTrack', 'drawLiveChart', 'drawWallet', 'drawPerf', 'drawMonthly', 'drawIntraday', 'drawTimeline'])
+for (const n of ['drawNav', 'drawTrack', 'drawLiveChart', 'drawWallet', 'drawPerf', 'drawMonthly', 'drawIntraday', 'drawTimeline', 'drawAttrib'])
   globalThis[n] = t2Wrap(globalThis[n]);
-for (const n of ['drawPositions', 'drawHistory', 'drawDetail', 'drawRuntime', 'drawAttrib', 'drawLatencyCurrent', 'drawFills'])
+for (const n of ['drawPositions', 'drawHistory', 'drawDetail', 'drawRuntime', 'drawLatencyCurrent', 'drawFills'])
   if (typeof globalThis[n] === 'function') globalThis[n] = t2Wrap(globalThis[n], 'skip');
 for (const n of ['drawStatus', 'drawRisk', 'drawOrders', 'drawCost', 'drawLatency', 'drawFeedStatus', 'drawAcct'])
   if (typeof globalThis[n] === 'function') globalThis[n] = t2Wrap(globalThis[n], 'shared');
@@ -1571,10 +1571,11 @@ function drawAcct() {
 function drawAttrib() {
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
   const sc = A.score;
-  $('#attrib-score').textContent = sc ? `偏差分数（${sc.days} 个完整交易日）：年化跟踪误差 ${pct(sc.te_ann, 2)} · 日均绝对偏差 ${sc.mean_abs_bp.toFixed(1)}bp · 累计偏差 ${uu(sc.cum_gap_u)}` : `偏差分数：样本不足（完整交易日 ${A.full_days}/${A.min_days_for_score}）`;
+  $('#attrib-score').textContent = (sc ? `偏差分数（${sc.days} 个完整交易日）：年化跟踪误差 ${pct(sc.te_ann, 2)} · 日均绝对偏差 ${sc.mean_abs_bp.toFixed(1)}bp · 累计偏差 ${uu(sc.cum_gap_u)}` : `偏差分数：样本不足（完整交易日 ${A.full_days}/${A.min_days_for_score}）`) +
+    (A.strategy === 'TIDE2' ? '。TIDE2：纸面 = 纸面账本（目标发布当分钟 VWAP 成交，扣 1.5bp）；实盘 = 共用账户里分给 TIDE2 的成交、手续费和资金费；模型自身 = 按目标数量持有（不成交、无成本）对纸面的差；TIDE2 目标不取整，取整差额归 KEEL，故取整恒为 0；执行成本 = 实盘成交价对记账时标记价，扣手续费；窗口从前一天最后一条记录到当天最后一条，天与天首尾相接。标“估算”的日子（11-16 15:12 至 11-18 08:38 UTC）为事后回补，标记价按分钟 K 线估算，残差主要来自这个估算；之后账本逐分钟记录，残差为 0。' : '');
   const c = v => `<td>${uu(v, 3)}</td>`;
   $('#attrib-tab').innerHTML = '<tr><th>交易日</th><th>窗口（北京）</th><th>纸面</th><th>实盘</th><th>差额</th><th>模型自身</th><th>取整</th><th>时点</th><th>执行成本</th><th>资金费</th><th>残差</th></tr>' +
-    [...A.days].reverse().map(d => `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(d.paper)}${c(d.live)}<td><b>${uu(d.gap, 3)}</b></td>${c(d.model_vs_ideal)}${c(d.rounding)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(d.residual)}</tr>`).join('');
+    [...A.days].reverse().map(d => `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}${d.estimated ? ' <span class="badge">估算</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(d.paper)}${c(d.live)}<td><b>${uu(d.gap, 3)}</b></td>${c(d.model_vs_ideal)}${c(d.rounding)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(d.residual)}</tr>`).join('');
 }
 function latencyTargetState(current, at = Date.now()) {
   const generated = Date.parse(current.target_generated_at_utc), until = Date.parse(current.target_valid_until_utc);
@@ -1728,7 +1729,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 24;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 25;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
