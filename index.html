@@ -1329,8 +1329,13 @@ function drawTide2() {
     ['TIDE2（实盘账本）', '—', adj?.pnl_since_live, adj?.pnl_today]].map(([k, e, p, d]) => `<tr><td>${k}</td><td>${e}</td><td>${uu(p)}</td><td>${uu(d)}</td></tr>`).join('')
     : '<tr><td colspan="4">钱包快照尚未包含拆分（5 分钟内更新）</td></tr>');
   const syms = Object.keys(G.qty || B.q || {});
-  $('#tide2-pos').innerHTML = '<tr><th>合约</th><th>TIDE2 目标</th><th>目标名义（U）</th><th>账本持仓</th><th>KEEL 目标（未取整）</th><th>合计取整后</th></tr>' +
-    (syms.map(s => { const x = (G.symbols || {})[s] || {}; return `<tr><td>${s}</td><td>${(+(G.qty || {})[s] || 0).toFixed(4)}</td><td>${(+((G.notional || {})[s] ?? 0)).toFixed(1)}</td><td>${(+(B.q || {})[s] || 0).toFixed(4)}</td><td>${x.keel_other_raw != null ? (+x.keel_other_raw).toFixed(4) : '—'}</td><td>${x.other_qty_merged ?? '—'}</td></tr>`; }).join('') || '<tr><td colspan="6">无</td></tr>');
+  const lvB = L.mode === 'live' && L.live?.active, PB = lvB ? (L.paper || {}) : null, bkn = lvB ? '实盘' : '纸面';
+  const epx = v => v == null ? '—' : (+v >= 100 ? (+v).toFixed(2) : (+v).toFixed(4));          // average entry price (tide2_ledger avg)
+  $('#tide2-pos').innerHTML = `<tr><th>合约</th><th>TIDE2 目标</th><th>目标名义（U）</th><th>${bkn}持仓</th><th>${bkn}开仓价</th>` +
+    (PB ? '<th>纸面持仓</th><th>纸面开仓价</th>' : '') + '<th>KEEL 目标（未取整）</th><th>合计取整后</th></tr>' +
+    (syms.map(s => { const x = (G.symbols || {})[s] || {}; return `<tr><td>${s}</td><td>${(+(G.qty || {})[s] || 0).toFixed(4)}</td><td>${(+((G.notional || {})[s] ?? 0)).toFixed(1)}</td><td>${(+(B.q || {})[s] || 0).toFixed(4)}</td><td>${epx((B.avg || {})[s])}</td>` +
+      (PB ? `<td>${(+(PB.q || {})[s] || 0).toFixed(4)}</td><td>${epx((PB.avg || {})[s])}</td>` : '') +
+      `<td>${x.keel_other_raw != null ? (+x.keel_other_raw).toFixed(4) : '—'}</td><td>${x.other_qty_merged ?? '—'}</td></tr>`; }).join('') || `<tr><td colspan="${PB ? 9 : 7}">无</td></tr>`);
   const legs = M.legs || {}, fac = M.fac || {}, w = M.weights?.w || {};
   const coins = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT'];
   $('#tide2-legs').innerHTML = `<tr><th>腿</th><th>权重</th><th>系数</th>${coins.map(c => `<th>${c.replace('USDT', '')}</th>`).join('')}</tr>` +
@@ -1723,7 +1728,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 23;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 24;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
