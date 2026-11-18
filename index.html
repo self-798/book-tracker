@@ -1305,7 +1305,7 @@ function drawTide2Nav() {
 }
 function drawTide2() {
   const T = FEED?.tide2; $('#tide2-card').hidden = !T && !DATA?.tide2; if (!T) return;
-  const M = T.model || {}, L = T.ledger || {}, G = T.target || {}, W = FEED?.live_wallet;
+  const M = T.model || {}, L = T.ledger || {}, G = T.target || {}, W = (T2_ACTIVE && T2_RAW ? T2_RAW.f : FEED)?.live_wallet;   // the account wallet (the TIDE2 view's own is virtual)
   const mode = { off: '关闭', shadow: '影子（不下单）', live: '实盘', error: '出错' }[G.mode || L.mode] || (G.mode || L.mode || '—');
   const B = (L.mode === 'live' && L.live?.active) ? L.live : L.paper || {};
   const bjt = s => s ? bj(String(s).replace(' ', 'T') + (String(s).endsWith('Z') ? '' : 'Z')).slice(5) : '—';
@@ -1316,6 +1316,7 @@ function drawTide2() {
   const gross = Object.values(B.notional || {}).reduce((a, x) => a + Math.abs(x), 0);
   $('#tide2-tiles').innerHTML = [
     [L.mode === 'live' && L.live?.active ? '实盘盈亏' : '纸面盈亏', uu(B.pnl), `占基数 ${L.base_usd ? pct((B.pnl || 0) / L.base_usd, 2) : '—'}` + (B.pnl_net_paper_cost != null ? ` · 扣 1.5bp ${uu(B.pnl_net_paper_cost)}` : '')],
+    ...(L.mode === 'live' && L.live?.active && L.paper ? [['纸面盈亏', uu(L.paper.pnl), `今日 ${uu(L.paper.day_pnl)} · 扣 1.5bp ${uu(L.paper.pnl_net_paper_cost)}`]] : []),
     ['今日盈亏', uu(B.day_pnl), `止损 −${(L.daily_stop_usd ?? 0).toFixed(0)}U${B.halted_day ? ' · 已触发，只减不加' : ''}` + bar(Math.max(0, -(B.day_pnl || 0)), L.daily_stop_usd)],
     ['回撤', (B.dd ?? 0).toFixed(1) + 'U', `硬止损 ${(L.dd_stop_usd ?? 0).toFixed(0)}U${B.latched ? ' · 已锁定' : ''}` + bar(B.dd || 0, L.dd_stop_usd)],
     ['持仓名义', gross.toFixed(0) + 'U', `基数的 ${L.base_usd ? (gross / L.base_usd).toFixed(2) : '—'} 倍`],
@@ -1722,7 +1723,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 22;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 23;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
