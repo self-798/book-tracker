@@ -1329,6 +1329,16 @@ function drawTide2Nav() {
   document.querySelectorAll('#tide2-nav-range button').forEach(b => b.onclick = () => {
     T2_RANGE = b.dataset.r; document.querySelectorAll('#tide2-nav-range button').forEach(x => x.classList.toggle('on', x === b)); drawTide2Nav(); });
 }
+function t2Drawdown(B, L) {
+  const d = B?.nav_drawdown;
+  if (d?.mode === 'nav') {
+    if (!d.ready) return { title: '净值回撤', current: '—', limit: '估值待核对 · 只减不加' };
+    return { title: '净值回撤', current: (100 * d.dd_pct).toFixed(2) + '%',
+      limit: '硬锁 ' + (100 * d.stop_pct).toFixed(0) + '%', value: d.dd_pct, threshold: d.stop_pct };
+  }
+  return { title: '回撤', current: (B.dd ?? 0).toFixed(1) + 'U',
+    limit: '硬止损 ' + (L.dd_stop_usd ?? 0).toFixed(0) + 'U', value: B.dd || 0, threshold: L.dd_stop_usd };
+}
 function drawTide2() {
   const T = FEED?.tide2; $('#tide2-card').hidden = !T && !DATA?.tide2; if (!T) return;
   const M = T.model || {}, L = T.ledger || {}, G = T.target || {}, W = (T2_ACTIVE && T2_RAW ? T2_RAW.f : FEED)?.live_wallet;   // the account wallet (the TIDE2 view's own is virtual)
@@ -1340,11 +1350,12 @@ function drawTide2() {
   $('#tide2-note').innerHTML = notes.length ? notes.map(esc).join('<br>') : (L.mode === 'live' ? '实盘账本按真实成交分账；纸面账本按目标发布当分钟 VWAP 成交，作对照。' : '影子模式：只计算目标与纸面账本，执行器不按 TIDE2 下单。');
   const bar = (v, lim) => lim ? `<div class="bar"><i class="${v >= lim ? 'r' : v >= lim * 2 / 3 ? 'y' : ''}" style="width:${Math.min(100, Math.max(0, v / lim * 100)).toFixed(1)}%"></i></div>` : '';
   const gross = Object.values(B.notional || {}).reduce((a, x) => a + Math.abs(x), 0);
+  const dd = t2Drawdown(B, L);
   $('#tide2-tiles').innerHTML = [
     [L.mode === 'live' && L.live?.active ? '实盘盈亏' : '纸面盈亏', uu(B.pnl), `占基数 ${L.base_usd ? pct((B.pnl || 0) / L.base_usd, 2) : '—'}` + (B.pnl_net_paper_cost != null ? ` · 扣 1.5bp ${uu(B.pnl_net_paper_cost)}` : '')],
     ...(L.mode === 'live' && L.live?.active && L.paper ? [['纸面盈亏', uu(L.paper.pnl), `今日 ${uu(L.paper.day_pnl)} · 扣 1.5bp ${uu(L.paper.pnl_net_paper_cost)}`]] : []),
     ['今日盈亏', uu(B.day_pnl), `止损 −${(L.daily_stop_usd ?? 0).toFixed(0)}U${B.halted_day ? ' · 已触发，只减不加' : ''}` + bar(Math.max(0, -(B.day_pnl || 0)), L.daily_stop_usd)],
-    ['回撤', (B.dd ?? 0).toFixed(1) + 'U', `硬止损 ${(L.dd_stop_usd ?? 0).toFixed(0)}U${B.latched ? ' · 已锁定' : ''}` + bar(B.dd || 0, L.dd_stop_usd)],
+    [dd.title, dd.current, dd.limit + (B.latched ? ' · 已锁定' : '') + bar(dd.value, dd.threshold)],
     ['持仓名义', gross.toFixed(0) + 'U', `基数的 ${L.base_usd ? (gross / L.base_usd).toFixed(2) : '—'} 倍`],
     ['实盘 − 纸面', L.tracking_live_minus_paper == null ? '—' : uu(L.tracking_live_minus_paper), L.live?.active ? `内部对冲 ${(L.live.crossed || 0).toFixed(0)}U · 手续费 ${uu(-(L.live.fees || 0), 3)}` : '实盘未开始']]
     .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
@@ -1442,10 +1453,11 @@ render = function () {
 function t2Notes() {
   const D = DATA, L = FEED?.tide2?.ledger, lv = !!(L?.mode === 'live' && L.live?.active), B = L ? (lv ? L.live : L.paper) : null, lbl = lv ? '实盘账本' : '纸面账本';
   if (B) {
+    const dd = t2Drawdown(B, L);
     const gross = Object.values(B.notional || {}).reduce((a, x) => a + Math.abs(x), 0), base = L.base_usd || 5000;
     $('#kpi-tiles').innerHTML = [['今日盈亏', uu(B.day_pnl), `${lbl} · 北京 08:00 起`], ['累计盈亏', uu(B.pnl), `${lbl} · 占基数 ${pct((B.pnl || 0) / base, 2)}`],
-      ['回撤', (B.dd ?? 0).toFixed(1) + 'U', `硬止损 ${(L.dd_stop_usd ?? 0).toFixed(0)}U`], ['持仓名义', gross.toFixed(0) + 'U', `基数 ${base}U 的 ${(gross / base).toFixed(2)} 倍`],
-      ['TIDE2 止损', B.latched ? '已锁定' : B.halted_day ? '只减不加' : '正常', `单日 −${(L.daily_stop_usd ?? 0).toFixed(0)}U`]]
+      [dd.title, dd.current, dd.limit], ['持仓名义', gross.toFixed(0) + 'U', `基数 ${base}U 的 ${(gross / base).toFixed(2)} 倍`],
+      ['TIDE2 止损', B.latched ? '已锁定' : B.halted_day || B.nav_drawdown?.hold_risk ? '只减不加' : '正常', `单日 −${(L.daily_stop_usd ?? 0).toFixed(0)}U`]]
       .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   }
   $('#meta').textContent = `TIDE2 · 数据截至 ${D.nav[D.nav.length - 1][0]}（UTC）· 回测至 ${D.nav.filter(x => x[2] === 'bt').slice(-1)[0]?.[0] || '—'}，纸面自 ${D.paper_start}` +
@@ -1580,7 +1592,8 @@ function drawAcct() {
   const DDk = R?.drawdown, ddStop = SZ().dd_stop;
   const stopK = S ? (S.halted ? '<span class="badge r">单日熔断</span>' : DDk?.latched ? '<span class="badge r">回撤止损</span>' :
     `今日亏损 ${Math.max(0, S.daily_loss ?? 0).toFixed(0)} / ${(S.daily_loss_stop ?? 0).toFixed(0)}U · 回撤 ${DDk ? pct(Math.min(0, DDk.dd ?? 0), 1) : '—'}${ddStop ? ' / −' + (ddStop * 100).toFixed(0) + '%' : ''}`) : '—';
-  const stopT = B ? (B.latched ? '<span class="badge r">回撤止损</span>' : B.halted_day ? '<span class="badge y">只减不加</span>' : `今日亏损 ${Math.max(0, -(B.day_pnl ?? 0)).toFixed(0)} / ${(L.daily_stop_usd ?? 0).toFixed(0)}U · 回撤 ${(B.dd ?? 0).toFixed(1)} / ${(L.dd_stop_usd ?? 0).toFixed(0)}U`) : (L.mode ? '影子，未下单' : '—');
+  const ddT = B ? t2Drawdown(B, L) : null;
+  const stopT = B ? (B.latched ? '<span class="badge r">回撤止损</span>' : B.halted_day ? '<span class="badge y">只减不加</span>' : `今日亏损 ${Math.max(0, -(B.day_pnl ?? 0)).toFixed(0)} / ${(L.daily_stop_usd ?? 0).toFixed(0)}U · ${ddT.title} ${ddT.current} · ${ddT.limit}`) : (L.mode ? '影子，未下单' : '—');
   const rows = [
     ['KEEL', `${capK != null ? (+capK).toFixed(0) + 'U' : '—'}`, (+W.equity).toFixed(2) + 'U', uu(W.pnl_today), uu(W.pnl_since_live), fund != null ? pct(fund - 1, 2) + '（单位净值）' : '—', (R ? (R.gross - t2g).toFixed(0) : '—') + 'U', stopK],
     ['TIDE2', cap2 != null ? `${(+cap2).toFixed(0)}U（记账）` : '—', cap2 != null ? (cap2 + (+adj.pnl_since_live || 0)).toFixed(2) + 'U' : '—', uu(adj.pnl_today), uu(adj.pnl_since_live),
@@ -1755,7 +1768,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 27;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 28;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
