@@ -1151,7 +1151,22 @@ function drawLiveChart() {
   showIn($('#lfrom'), from); showIn($('#lto'), to);
   $('#lfrom').min = $('#lto').min = toLocalUTC(first); $('#lfrom').max = $('#lto').max = toLocalUTC(now);
   const b_ = pts.filter(x => x[0] <= to), k_ = b_.findIndex(x => x[0] >= from), W_ = k_ < 0 ? b_.slice(-1) : b_.slice(Math.max(0, k_ - 1));
-  const P = sample(W_.length ? W_ : pts.slice(-1), LIVEV.step);
+  const flows = new Map((C?.cash_flows || []).map(e => [Date.parse(e.t), e]).filter(([t]) => t >= from && t <= to));
+  const windowPoints = W_.length ? W_ : pts.slice(-1);
+  let P = sample(windowPoints, LIVEV.step);
+  if (flows.size && P !== windowPoints) {
+    const sampled = new Set(P);
+    P = windowPoints.filter(p => sampled.has(p) || flows.has(p[0]));
+  }
+  const flowMarkers = P.flatMap(([t], i) => flows.has(t) ? [i] : []);
+  const iterMarkers = ITERS().map(i => P.findIndex(p => p[0] >= Date.parse(i.t))).filter(k => k > 0);
+  const flowLabel = c => {
+    const e = flows.get(P[c.dataIndex][0]);
+    if (!e) return;
+    const fmt = n => n.toLocaleString('zh-CN', { maximumFractionDigits: 8 });
+    const kind = e.amount_usd > 0 ? '记账申购 +' : '记账赎回 ';
+    return `${kind}${fmt(e.amount_usd)} U · 记账本金 ${fmt(e.capital_usd)} U`;
+  };
   navStrip('livestrip', pts.map(p => [p[0], p[3]]), from, Math.min(Number.isFinite(to) ? to : Infinity, pts[pts.length - 1][0]), (a2, b2) => {
     LIVEV.range = null; LIVEV.from = a2; LIVEV.to = b2 >= pts[pts.length - 1][0] - 6e4 ? null : b2;
     document.querySelectorAll('#lrange button').forEach(x => x.classList.remove('on')); drawLiveChart(); });
@@ -1164,7 +1179,7 @@ function drawLiveChart() {
   charts.livenav && charts.livenav.destroy(); charts.livepnl && charts.livepnl.destroy(); charts.livedd && charts.livedd.destroy(); charts.livepnl = charts.livedd = null;
   $('#livepnl-box').style.display = LIVEV.pnl ? '' : 'none'; $('#livedd-box').style.display = LIVEV.dd ? '' : 'none';
   charts.livenav = new Chart($('#livenav'), { type: 'line', data: { labels, datasets: [{ data: nav, borderColor: css('--long'), backgroundColor: css('--long') + '18', fill: false, borderWidth: 2, pointRadius: P.length < 40 ? 2 : 0, pointHoverRadius: 4 }] },
-    options: { ...base0, plugins: { ...base0.plugins, iterLine: { at: ITERS().map(i => P.findIndex(p => p[0] >= Date.parse(i.t))).filter(k => k > 0), text: iterText() }, tooltip: { callbacks: { label: c => `净值 ${(+c.raw).toFixed(5)}（${pct(c.raw - 1, 3)}）· 权益 ${P[c.dataIndex][2].toFixed(2)}U` } } } } });
+    options: { ...base0, plugins: { ...base0.plugins, iterLine: { at: [...iterMarkers, ...flowMarkers], text: iterText() }, tooltip: { callbacks: { afterLabel: flowLabel, label: c => `净值 ${(+c.raw).toFixed(5)}（${pct(c.raw - 1, 3)}）· 权益 ${P[c.dataIndex][2].toFixed(2)}U` } } } } });
   const col = css('--long');
   if (LIVEV.pnl) charts.livepnl = new Chart($('#livepnl'), { type: 'line', data: { labels, datasets: [{ data: pnl, borderColor: col, backgroundColor: col + '22', fill: 'origin', borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `累计盈亏 ${(c.raw >= 0 ? '+' : '') + (+c.raw).toFixed(3)}U` } } },
@@ -1740,7 +1755,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 26;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 27;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
