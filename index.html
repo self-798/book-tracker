@@ -673,7 +673,7 @@ const since = (d) => DATA.nav.filter(x => x[0] >= d).map(x => x[1]);
 
 function render() {
   const N = DATA.nav, last = N[N.length - 1][0];
-  $('#meta').textContent = `数据截至 ${DATA.data_end}（UTC）· 最近更新 ${bj(String(DATA.updated).replace(' UTC', 'Z').replace(' ', 'T'))}（北京）· 纸面跟踪自 ${DATA.paper_start}${ITERS().length ? `，${ITERS()[0].t.slice(0, 10)} 起实盘为 KEEL CF` : ''}，v6 冻结于 ${DATA.v6_freeze}`;
+  $('#meta').textContent = `数据截至 ${DATA.data_end}（UTC）· 最近更新 ${bj(String(DATA.updated).replace(' UTC', 'Z').replace(' ', 'T'))}（北京）· 纸面跟踪自 ${DATA.paper_start}${DATA.strategy !== 'TIDE2' && ITERS().length ? `，${ITERS()[0].t.slice(0, 10)} 起实盘为 KEEL CF` : ''}，v6 冻结于 ${DATA.v6_freeze}`;
   const ytd = since(last.slice(0, 4) + '-01-01');
   const d30 = N.slice(-30).map(x => x[1]);
   const bt = N.filter(x => x[2] === 'bt').map(x => x[1]), sbt = stats(bt);
@@ -874,7 +874,7 @@ const iterLine = { id: 'iterLine', afterDatasetsDraw(c, _a, o) {
     g.beginPath(); g.arc(px, y.bottom - 3, 3.5, 0, 2 * Math.PI); g.fill(); g.stroke(); });
   g.restore(); } };
 if (window.Chart && Chart.register) Chart.register(iterLine);
-const iterText = () => ITERS().length ? '迭代：v6 → KEEL' : '';
+const iterText = () => ITERS().length ? (DATA?.strategy === 'TIDE2' ? '迭代：TIDE2' : '迭代：v6 → KEEL') : '';
 function drawTrack() {
   const E = dailyEquity(), p0 = Date.parse(DATA.paper_start + 'T00:00:00Z');
   const baseRow = [...E].reverse().find(x => x[0] <= p0) || E[0], base = baseRow[1];
@@ -1419,14 +1419,14 @@ const T2_KEEL_ONLY = ['decisions-card', 'runtime-card', 'latency-live-card', 'po
   'vol-card', 'dhist-card', 'h4-card', 'histpos-card'];
 function t2Data(D) {
   const T = D?.tide2; if (!T || !T.nav?.length) return null;
-  return { ...D, nav: T.nav, paper_start: T.paper_start, paper_seeded_until: T.paper_seeded_until, strategy: 'TIDE2', iterations: [], model_intraday: FEED?.tide2?.model?.intraday || null,
+  return { ...D, nav: T.nav, paper_start: T.paper_start, paper_seeded_until: T.paper_seeded_until, strategy: 'TIDE2', iterations: FEED?.tide2?.iterations || [], model_intraday: FEED?.tide2?.model?.intraday || null,
     positions: null, position_history: [], v6_freeze: T.paper_start };
 }
 function t2Feed(F) {
   const T = F?.tide2; if (!F) return F;
   return { ...F, __t2: { base: T?.base_usd || 5000 }, model: null, positions_detail: null, timeline: T?.timeline || null, attribution: T?.attribution || null,
     model_curve: t2Curve(DATA?.tide2?.track, T?.model_curve), live_curve: T?.live_curve || null, live_wallet: T?.live_wallet || null, perf: T?.perf || null,
-    sizing: F.sizing ? { ...F.sizing, iterations: [] } : F.sizing };
+    sizing: F.sizing ? { ...F.sizing, iterations: T?.iterations || [] } : F.sizing };
 }
 let T2_RAW = null; const T2_HID = new Set();
 function t2Curve(bf, mc) {            // 5-minute paper path from 10-22, then the ledger's minute curve scaled to continue it
@@ -1787,7 +1787,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 29;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 30;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
