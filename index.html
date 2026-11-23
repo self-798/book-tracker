@@ -1301,6 +1301,31 @@ function drawStatus() {
     `单位净值相对历史高点（出入金不影响）；${(Z.dd_stop * 100).toFixed(0)}% 硬止损：触发即全部平仓并暂停，人工复核后恢复；70% 处黄灯${Z.dd_tier?.enabled ? `；回撤 ${(Z.dd_tier.trigger * 100).toFixed(0)}% 降到 ${Z.dd_tier.k_low} 倍` : ''}`]);
   if (Z.keel_enabled || KL) L.push(['KEEL', !KL ? 'n' : KL.status === 'ok' ? 'g' : 'y', !KL ? '—' : KL.status === 'ok' ? `降仓系数 ${(+KL.s).toFixed(3)}` : '退回 v6',
     !KL ? '目标未带 KEEL 字段' : `${KL.version || 'KEEL'}：整体倍数 ${(+KL.book_mult).toFixed(4)}（= 1.1268 × 降仓系数）；状态 ${KL.status}`]);
+  const VC = RK.vol_cap, H1 = RK.h1e;
+  if (VC && VC.mode && VC.mode !== 'off') {
+    const vcScope = VC.scope === 'both' ? 'KEEL + TIDE 双腿同缩' : '仅 KEEL';
+    const vcEff = RK.k_effective != null && RK.order_base_effective != null
+      ? `；KEEL 有效 ${(+RK.k_effective).toFixed(2)}x / ${(+RK.order_base_effective).toFixed(0)}U${RK.tide2_base_effective != null ? `，TIDE 有效 ${(+RK.tide2_base_effective).toFixed(0)}U` : ''}` : '';
+    L.push(['波动降仓 / V50', VC.mode === 'shadow' ? 'n' : VC.status === 'ok' ? 'g' : 'y',
+      VC.status === 'ok' && VC.mult != null ? `降仓系数 ${(+VC.mult).toFixed(3)}` : (VC.status || '预热中'),
+      `${VC.mode === 'on' ? '运行中' : '影子'}（${vcScope}）：7d 波动率 ${VC.rv != null ? (+VC.rv * 100).toFixed(1) + '%' : '—'} / 封顶 ${((VC.cap ?? 0.5) * 100).toFixed(0)}%` +
+      `${VC.raw_mult != null && VC.mult != null ? `，原始 ${(+VC.raw_mult).toFixed(3)} → 系数 ${(+VC.mult).toFixed(3)}` : ''}${vcEff}` +
+      `${VC.clock_4h_utc ? `（4H 整点 ${bj(VC.clock_4h_utc).slice(5)}）` : ''}`]);
+  }
+  if (H1 && H1.mode && H1.mode !== 'off') {
+    const hEntries = Object.entries(H1.symbols || {});
+    const hLocked = hEntries.filter(([, x]) => x && x.locked);
+    const hArmed = hEntries.filter(([, x]) => x && x.status === 'armed');
+    const hSymText = hEntries.map(([s, x]) => `${s.replace('USDC', '')} ${x.lev_net != null ? (x.lev_net >= 0 ? '+' : '') + (+x.lev_net).toFixed(2) + 'x' : '—'}` +
+      `${x.r48 != null ? ` / 48h ${(x.r48 >= 0 ? '+' : '') + (+x.r48 * 100).toFixed(1)}%` : ''}` +
+      `${x.r4 != null ? ` / 4h ${(x.r4 >= 0 ? '+' : '') + (+x.r4 * 100).toFixed(1)}%` : ''}` +
+      `${x.locked && x.active_until_utc ? `（平仓锁至 ${bj(x.active_until_utc).slice(5)}）` : x.status === 'armed' ? '（待命）' : ''}`).join('；');
+    L.push(['H1e 拐头避险', H1.active ? 'y' : H1.mode === 'shadow' ? 'n' : 'g',
+      hLocked.length ? `${H1.active ? '平仓锁仓 ' : '影子触发 '}${hLocked.map(([s]) => s.replace('USDC', '')).join('/')}` :
+        hArmed.length ? `待命 (${hArmed.map(([s]) => s.replace('USDC', '')).join('/')})` : '正常监控',
+      `${H1.mode === 'on' ? '运行中' : '影子'}：共享净杠杆 > 0.6x 且 48h 顺向涨跌 > 8% 且最新 4H 反向拐头 → 同步平仓 KEEL+TIDE 锁定 24h` +
+      `${hSymText ? '。各币：' + hSymText : ''}`]);
+  }
   if (Z.band10_paused_until || Z.sizing_mode) L.push(['本金跟随（BAND10）', Z.band10_paused_until && Date.parse(Z.band10_paused_until) > Date.now() ? 'y' : Z.sizing_mode === 'band10' ? 'g' : 'n',
     Z.band10_paused_until && Date.parse(Z.band10_paused_until) > Date.now() ? `暂停至 ${bj(Z.band10_paused_until)}` : Z.sizing_mode === 'band10' ? '运行中' : '关闭',
     `权益偏离本金超过 10% 时于北京 07:20 把本金调到权益${Z.min_balance ? `；改本金前要求钱包不低于 ${(+Z.min_balance).toFixed(0)}U（最低余额）` : ''}`]);
@@ -1342,10 +1367,30 @@ function drawRisk() {
   const hardStop = DD?.margin?.mode === 'live' ? [['共享硬锁', DD.latched ? '已锁定' : pp(DD.stop, 0),
     DD.latched ? (lockReason[DD.latched_source] || '回撤达到阈值') : '任一达到阈值后触发']] : [];
   const capTot = R.cap_total ?? SZ().cap_total, capSym = R.cap_symbol ?? SZ().cap_symbol;
+  const VC = R.vol_cap, H1 = R.h1e;
+  const vcTile = VC && VC.mode && VC.mode !== 'off' ? [[
+    'V50 波动封顶',
+    VC.status === 'ok' && VC.mult != null ? `降仓系数 ${(+VC.mult).toFixed(3)}` : (VC.status || '预热中'),
+    `7d 波动 ${VC.rv != null ? (+VC.rv * 100).toFixed(1) + '%' : '—'} / 封顶 ${((VC.cap ?? 0.5) * 100).toFixed(0)}% · ${VC.scope === 'both' ? 'KEEL+TIDE 双腿' : '仅 KEEL'}${VC.mode === 'shadow' ? '（影子）' : ''}` +
+      barc(VC.rv != null && VC.cap ? +VC.rv / (+VC.cap * 2) : 0, 0.5, 0.9)
+  ]] : [];
+  const h1Entries = H1 && H1.mode && H1.mode !== 'off' ? Object.entries(H1.symbols || {}) : [];
+  const h1Locked = h1Entries.filter(([, x]) => x && x.locked);
+  const h1Armed = h1Entries.filter(([, x]) => x && x.status === 'armed');
+  const h1Tile = H1 && H1.mode && H1.mode !== 'off' ? [[
+    'H1e 拐头避险',
+    h1Locked.length ? `${H1.active ? '平仓锁仓 ' : '影子触发 '}${h1Locked.map(([s]) => s.replace('USDC', '')).join('/')}` :
+      h1Armed.length ? `待命 (${h1Armed.map(([s]) => s.replace('USDC', '')).join('/')})` : '正常',
+    (h1Locked.length && h1Locked[0][1].active_until_utc ? `锁至 ${bj(h1Locked[0][1].active_until_utc).slice(5)}` :
+      h1Entries.map(([s, x]) => `${s.replace('USDC', '')} ${x.lev_net != null ? (x.lev_net >= 0 ? '+' : '') + (+x.lev_net).toFixed(2) + 'x' : '—'}`).join(' · ') || '监控中') +
+      (H1.mode === 'shadow' ? '（影子）' : '')
+  ]] : [];
   $('#risk-tiles').innerHTML = [
     ...(DD ? [ddTile('KEEL 净值回撤', DD)] : []),
     ...(DD?.margin ? [ddTile('账户保证金回撤', DD.margin, DD.margin.basis_utc ? ` · 起算 ${bj(DD.margin.basis_utc)}` : '')] : []),
     ...hardStop,
+    ...vcTile,
+    ...h1Tile,
     ['总敞口', R.gross.toFixed(0) + 'U', `本金 ${R.gross_x_capital.toFixed(2)} 倍 · 上限 ${(+capTot).toFixed(0)}U` + barc(R.cap_total_use, .7, .9)],
     ['净敞口', (R.net >= 0 ? '+' : '') + R.net.toFixed(0) + 'U', `本金 ${R.net_x_capital.toFixed(2)} 倍`],
     ['单币最大', (R.cap_symbol_use * capSym).toFixed(0) + 'U', `上限 ${(+capSym).toFixed(0)}U` + barc(R.cap_symbol_use, .7, .9)],
@@ -1353,6 +1398,7 @@ function drawRisk() {
     ['止损剩余', rem == null ? '—' : rem.toFixed(1) + 'U', `今日亏损 ${R.daily_loss == null ? '—' : R.daily_loss.toFixed(2)}U / ${stop}U` + barc(used, 2 / 3, 1)]]
     .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   $('#risk-kv').innerHTML = [['杠杆设置', Object.entries(R.leverage || {}).map(([k, v]) => `${k.replace('USDC', '')} ${v}x`).join(' · ') || '—'],
+    ...(VC?.applied ? [['V50 有效名义', `KEEL 有效 ${R.k_effective != null ? (+R.k_effective).toFixed(2) + 'x' : '—'}${R.order_base_effective != null ? `（${(+R.order_base_effective).toFixed(0)}U）` : ''} · TIDE 有效 ${R.tide2_base_effective != null ? (+R.tide2_base_effective).toFixed(0) + 'U' : '—'}（×${(+VC.mult).toFixed(3)}）`]] : []),
     ...(FEED?.tide2?.ledger || R.exposure_split ? [['敞口拆分', (() => {
       const ex = R.exposure_split;
       if (ex) return `KEEL ${ex.keel_gross.toFixed(0)}U · TIDE ${ex.tide2_gross.toFixed(0)}U${ex.tide2_active ? '' : '（影子，未下单）'} · 交易所净合并 ${ex.total_net_gross.toFixed(0)}U`;
@@ -1369,7 +1415,7 @@ function drawRisk() {
     (jobs.map(j => `<tr><td>挂单任务</td><td>${j.symbol}</td><td>${j.side} · 已挂 ${j.age_s} 秒 · 改价 ${j.requotes} 次</td></tr>`).join('') +
      fade.map(([k, f]) => `<tr><td>FADE</td><td>${k}</td><td>持仓 ${f.open} · 止损价 ${f.stop_price ?? '—'} · 止损单 ${f.stop_order ? '已挂' : '无'}${f.triggered_at ? ' · 已触发' : ''}</td></tr>`).join('') || '<tr><td colspan="3">无</td></tr>');
   const A = FEED?.alerts || [];
-  const src = { watchdog: '看门狗', executor: '执行器', golive: '自动上线' };
+  const src = { watchdog: '看门狗', executor: '执行器', golive: '自动上线', vol_cap: '波动降仓', h1e: '拐头避险', short_stop: '空头止损' };
   $('#risk-alerts').innerHTML = '<tr><th>状态</th><th>级别</th><th>首次 → 最近（北京）</th><th>次数</th><th>来源</th><th>内容</th></tr>' + (A.map(a => `<tr><td><span class="badge ${a.active ? (a.level === 'error' ? 'r' : 'y') : a.level === 'info' ? '' : 'g'}">${a.active ? '进行中' : a.level === 'info' ? '信息' : '已恢复'}</span></td><td>${a.level === 'error' ? '错误' : a.level === 'warn' ? '提示' : '信息'}</td><td>${bj(a.first).slice(5)}${a.count > 1 ? ' → ' + bj(a.last).slice(11) : ''}</td><td>${a.count}</td><td>${src[a.source] || a.source}</td><td style="min-width:240px;white-space:normal">${esc(a.msg)}${a.reason ? '<div class="note">' + esc(a.reason) + '</div>' : ''}</td></tr>`).join('') || '<tr><td colspan="6">无</td></tr>');
 }
 let T2_RANGE = 'all';
@@ -1415,7 +1461,7 @@ function drawTide2() {
   const mode = TD.mode_label || { off: '关闭', shadow: '影子（不下单）', live: '实盘', error: '出错' }[G.mode || L.mode] || (G.mode || L.mode || '—');
   const B = (L.mode === 'live' && L.live?.active) ? L.live : L.paper || {};
   const bjt = s => s ? bj(String(s).replace(' ', 'T') + (String(s).endsWith('Z') ? '' : 'Z')).slice(5) : '—';
-  $('#tide2-meta').textContent = `模式 ${mode} · 下单基数 ${L.base_usd ?? G.base_usd ?? '—'}U · 模型 ${bjt(M.minute_utc)}（${fmtAge(ageS(M.generated_at_utc))}）· 账本 ${fmtAge(ageS(L.updated_utc))}`;
+  $('#tide2-meta').textContent = `模式 ${mode} · 下单基数 ${L.base_usd ?? G.base_usd ?? '—'}U${G.vol_scale != null && +G.vol_scale < 0.9999 ? `（V50 ×${(+G.vol_scale).toFixed(3)} → 有效 ${G.base_usd != null ? (+G.base_usd).toFixed(0) : '—'}U）` : ''} · 模型 ${bjt(M.minute_utc)}（${fmtAge(ageS(M.generated_at_utc))}）· 账本 ${fmtAge(ageS(L.updated_utc))}`;
   const notes = [...(M.valid === false ? ['模型无效：' + (M.invalid_reasons || []).join('；')] : []), ...(G.reasons || []), ...(L.notes || [])];
   $('#tide2-note').innerHTML = notes.length ? notes.map(esc).join('<br>') : (L.mode === 'live' ? '实盘账本按真实成交分账；纸面账本按目标发布当分钟 VWAP 成交，作对照。' : '影子模式：只计算目标与纸面账本，执行器不按 TIDE 下单。');
   const bar = (v, lim) => lim ? `<div class="bar"><i class="${v >= lim ? 'r' : v >= lim * 2 / 3 ? 'y' : ''}" style="width:${Math.min(100, Math.max(0, v / lim * 100)).toFixed(1)}%"></i></div>` : '';
@@ -1526,7 +1572,7 @@ function t2Notes() {
     const dd = t2Drawdown(B, L);
     const gross = Object.values(B.notional || {}).reduce((a, x) => a + Math.abs(x), 0), base = L.base_usd || 5000;
     $('#kpi-tiles').innerHTML = [['今日盈亏', uu(B.day_pnl), `${lbl} · 北京 08:00 起`], ['累计盈亏', uu(B.pnl), `${lbl} · 占基数 ${pct((B.pnl || 0) / base, 2)}`],
-      [dd.title, dd.current, dd.limit], ['持仓名义', gross.toFixed(0) + 'U', `基数 ${base}U 的 ${(gross / base).toFixed(2)} 倍`],
+      [dd.title, dd.current, dd.limit], ['持仓名义', gross.toFixed(0) + 'U', `基数 ${base}U 的 ${(gross / base).toFixed(2)} 倍${FEED?.tide2?.target?.vol_scale != null && +FEED.tide2.target.vol_scale < 0.9999 ? ` · V50 降仓系数 ${(+FEED.tide2.target.vol_scale).toFixed(3)}` : ''}`],
       ['TIDE 止损', B.latched ? '已锁定' : B.halted_day || B.nav_drawdown?.hold_risk ? '只减不加' : '正常', `单日 −${(L.daily_stop_usd ?? 0).toFixed(0)}U`]]
       .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   }
@@ -1876,7 +1922,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 34;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 35;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
