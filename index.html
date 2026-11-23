@@ -1341,13 +1341,14 @@ function drawRisk() {
   const lockReason = { keel: 'KEEL 净值', margin: '账户保证金', both: '两项均触发' };
   const hardStop = DD?.margin?.mode === 'live' ? [['共享硬锁', DD.latched ? '已锁定' : pp(DD.stop, 0),
     DD.latched ? (lockReason[DD.latched_source] || '回撤达到阈值') : '任一达到阈值后触发']] : [];
+  const capTot = R.cap_total ?? SZ().cap_total, capSym = R.cap_symbol ?? SZ().cap_symbol;
   $('#risk-tiles').innerHTML = [
     ...(DD ? [ddTile('KEEL 净值回撤', DD)] : []),
     ...(DD?.margin ? [ddTile('账户保证金回撤', DD.margin, DD.margin.basis_utc ? ` · 起算 ${bj(DD.margin.basis_utc)}` : '')] : []),
     ...hardStop,
-    ['总敞口', R.gross.toFixed(0) + 'U', `本金 ${R.gross_x_capital.toFixed(2)} 倍 · 上限 ${SZ().cap_total}U` + barc(R.cap_total_use, .7, .9)],
+    ['总敞口', R.gross.toFixed(0) + 'U', `本金 ${R.gross_x_capital.toFixed(2)} 倍 · 上限 ${(+capTot).toFixed(0)}U` + barc(R.cap_total_use, .7, .9)],
     ['净敞口', (R.net >= 0 ? '+' : '') + R.net.toFixed(0) + 'U', `本金 ${R.net_x_capital.toFixed(2)} 倍`],
-    ['单币最大', (R.cap_symbol_use * SZ().cap_symbol).toFixed(0) + 'U', `上限 ${SZ().cap_symbol}U` + barc(R.cap_symbol_use, .7, .9)],
+    ['单币最大', (R.cap_symbol_use * capSym).toFixed(0) + 'U', `上限 ${(+capSym).toFixed(0)}U` + barc(R.cap_symbol_use, .7, .9)],
     ['保证金占用', pp(R.margin_use, 1), R.margin?.initial != null ? `初始 ${R.margin.initial.toFixed(1)}U · 维持 ${R.margin.maint.toFixed(1)}U` : '5 分钟内更新'],
     ['止损剩余', rem == null ? '—' : rem.toFixed(1) + 'U', `今日亏损 ${R.daily_loss == null ? '—' : R.daily_loss.toFixed(2)}U / ${stop}U` + barc(used, 2 / 3, 1)]]
     .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
@@ -1843,7 +1844,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 32;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 33;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
