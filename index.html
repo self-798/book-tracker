@@ -364,8 +364,13 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <h2>实盘账户（币安 USDC 合约，每 5 分钟）</h2>
       <div class="sub" id="wallet-meta"></div>
       <div class="tiles" id="wallet-tiles"></div>
+      <h3 id="wallet-pos-title" style="font-size:14px;margin:14px 0 6px" hidden></h3>
       <div class="scroll"><table id="wallet-pos"></table></div>
-      <div class="note">盈亏 = 上线以来已实现盈亏 + 手续费 + 资金费 + 当前未实现盈亏，已剔除充值/划转；收益率分母为下单基数时与纸面模型收益可比，分母为本金时为账户实际收益率。今日从北京 08:00（UTC 0 点）起算。</div>
+      <div id="wallet-exch-wrap" hidden>
+        <h3 style="font-size:14px;margin:16px 0 6px">交易所合并持仓（KEEL + TIDE 净对冲后，币安原始仓位）</h3>
+        <div class="scroll"><table id="wallet-exch-pos"></table></div>
+      </div>
+      <div class="note" id="wallet-note">盈亏 = 上线以来已实现盈亏 + 手续费 + 资金费 + 当前未实现盈亏，已剔除充值/划转；收益率分母为下单基数时与纸面模型收益可比，分母为本金时为账户实际收益率。今日从北京 08:00（UTC 0 点）起算。</div>
     </div>
 
     <div class="card" id="cost-card" hidden>
@@ -1087,16 +1092,55 @@ function drawWallet() {
   const u = (v, d = 2) => v == null ? '—' : (v >= 0 ? '+' : '') + (+v).toFixed(d) + 'U';
   const age = Math.round((Date.now() - Date.parse(W.observed_at_utc)) / 60000);
   $('#wallet-meta').textContent = `更新于 ${bj(W.observed_at_utc)}（${age} 分钟前）· 实盘自 ${bj(W.live_since_utc)} 起`;
-  const tiles = [['钱包余额', W.wallet_balance.toFixed(2) + 'U', `可用 ${W.available.toFixed(2)}U`],
-    ['账户权益', W.equity.toFixed(2) + 'U', `未实现 ${u(W.unrealized_pnl)}`],
-    ['今日盈亏', u(W.pnl_today), `北京 08:00 起`],
-    ['上线以来盈亏', u(W.pnl_since_live), fundTxt()],
-    ...(W.account && W.tide2_adjust && W.tide2_adjust.pnl_since_live ? [['账户合计（含 TIDE）', W.account.equity.toFixed(2) + 'U', `TIDE ${u(W.tide2_adjust.pnl_since_live)}；上面各项为 KEEL`]] : []),
-    ['手续费 / 资金费', `${u(W.fees_since_live, 3)} / ${u(W.funding_since_live, 3)}`, '上线以来']];
-  $('#wallet-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
-  $('#wallet-pos').innerHTML = `<tr><th>合约</th><th>数量</th><th>方向</th><th>开仓均价</th><th>标记价</th><th>名义（U）</th><th>未实现（U）</th><th>强平价</th></tr>` +
+  const t2On = !W.virtual && !!(W.account && W.tide2_adjust && (W.tide2_active || W.tide2_adjust.pnl_since_live || (W.keel_positions || []).some(p => Math.abs(p.tide2_qty || 0) > 1e-9)));
+  const exchHtml = () => `<tr><th>合约</th><th>数量</th><th>方向</th><th>开仓均价</th><th>标记价</th><th>名义（U）</th><th>未实现（U）</th><th>强平价</th></tr>` +
     (W.positions.length ? W.positions.map(p => `<tr><td>${p.symbol}</td><td>${Math.abs(p.qty)}</td><td>${p.qty > 0 ? '多' : '空'}</td><td>${p.entry}</td><td>${(+p.mark).toFixed(2)}</td><td>${p.notional.toFixed(2)}</td><td>${u(p.unrealized, 3)}</td><td>${p.liq ? (+p.liq).toFixed(2) : '—'}</td></tr>`).join('')
       : '<tr><td colspan="8">当前无持仓</td></tr>');
+  if (W.virtual) {
+    const tiles = [['钱包余额', W.wallet_balance.toFixed(2) + 'U', `可用 ${W.available.toFixed(2)}U`],
+      ['账户权益', W.equity.toFixed(2) + 'U', `未实现 ${u(W.unrealized_pnl)}`],
+      ['今日盈亏', u(W.pnl_today), '北京 08:00 起'],
+      ['上线以来盈亏', u(W.pnl_since_live), fundTxt()],
+      ['手续费 / 资金费', `${u(W.fees_since_live, 3)} / ${u(W.funding_since_live, 3)}`, '上线以来']];
+    $('#wallet-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
+    $('#wallet-pos-title').hidden = true;
+    $('#wallet-exch-wrap').hidden = true;
+    $('#wallet-pos').innerHTML = exchHtml();
+    $('#wallet-note').textContent = '盈亏 = 上线以来已实现盈亏 + 手续费 + 资金费 + 当前未实现盈亏，已剔除充值/划转；收益率分母为下单基数时与纸面模型收益可比，分母为本金时为账户实际收益率。今日从北京 08:00（UTC 0 点）起算。';
+    return;
+  }
+  const tiles = [
+    ['共用钱包余额', W.wallet_balance.toFixed(2) + 'U', `可用 ${W.available.toFixed(2)}U（币安账户）`],
+    ['KEEL 权益', W.equity.toFixed(2) + 'U', `共用未实现 ${u(W.unrealized_pnl)}`],
+    ['KEEL 今日盈亏', u(W.pnl_today), '北京 08:00 起'],
+    ['KEEL 上线以来盈亏', u(W.pnl_since_live), fundTxt()],
+    ...(t2On ? [['账户合计（含 TIDE）', W.account.equity.toFixed(2) + 'U', `TIDE ${u(W.tide2_adjust.pnl_since_live)} · 账户今日 ${u(W.account.pnl_today)}`]] : []),
+    W.keel_fees_since_live != null
+      ? ['KEEL 手续费 / 资金费', `${u(W.keel_fees_since_live, 3)} / ${u(W.keel_funding_since_live, 3)}`, `总账户 ${u(W.fees_since_live, 3)} / ${u(W.funding_since_live, 3)}`]
+      : ['手续费 / 资金费', `${u(W.fees_since_live, 3)} / ${u(W.funding_since_live, 3)}`, '上线以来']
+  ];
+  $('#wallet-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
+  if (t2On && Array.isArray(W.keel_positions)) {
+    const kg = W.keel_gross ?? W.keel_positions.reduce((a, p) => a + Math.abs(+p.notional || 0), 0);
+    const kn = W.keel_net ?? W.keel_positions.reduce((a, p) => a + (+p.notional || 0), 0);
+    const cap = SZ().capital || 1;
+    const qFmt = q => Math.abs(+q).toFixed(4).replace(/\.?0+$/, '');
+    $('#wallet-pos-title').hidden = false;
+    $('#wallet-pos-title').textContent = `KEEL 策略分账净持仓（毛敞口 ${kg.toFixed(0)}U · 净敞口 ${u(kn, 0)} · 占本金 ${(kg / cap * 100).toFixed(1)}%）`;
+    $('#wallet-pos').innerHTML = `<tr><th>合约</th><th>数量</th><th>方向</th><th>标记价</th><th>名义（U）</th><th>占本金</th></tr>` +
+      (W.keel_positions.length
+        ? W.keel_positions.map(p => `<tr><td>${p.symbol}</td><td>${qFmt(p.qty)}</td><td>${p.qty > 0 ? '多' : '空'}</td><td>${(+p.mark).toFixed(2)}</td><td>${(+p.notional).toFixed(2)}</td><td>${(Math.abs(+p.notional) / cap * 100).toFixed(1)}%</td></tr>`).join('') +
+          `<tr><td><b>合计</b></td><td>—</td><td>${kn > 1 ? '净多' : kn < -1 ? '净空' : '中性'}</td><td>—</td><td><b>净 ${u(kn, 2)}</b>（毛 ${kg.toFixed(2)}U）</td><td><b>${(kg / cap * 100).toFixed(1)}%</b></td></tr>`
+        : '<tr><td colspan="6">KEEL 当前无持仓</td></tr>');
+    $('#wallet-exch-wrap').hidden = false;
+    $('#wallet-exch-pos').innerHTML = exchHtml();
+    $('#wallet-note').textContent = 'KEEL 与 TIDE 共用同一币安 USDC 账户：上表为按「交易所净仓 − TIDE 实盘账本」拆出的 KEEL 实际净敞口，下表为交易所净对冲后的原始仓位（开仓均价、未实现与强平价以合并仓位计）。今日从北京 08:00（UTC 0 点）起算。';
+  } else {
+    $('#wallet-pos-title').hidden = true;
+    $('#wallet-exch-wrap').hidden = true;
+    $('#wallet-pos').innerHTML = exchHtml();
+    $('#wallet-note').textContent = '盈亏 = 上线以来已实现盈亏 + 手续费 + 资金费 + 当前未实现盈亏，已剔除充值/划转；收益率分母为下单基数时与纸面模型收益可比，分母为本金时为账户实际收益率。今日从北京 08:00（UTC 0 点）起算。';
+  }
 }
 // Card visibility toggles (per viewer, remembered in this browser only).
 const VIEW_KEY = 'v6_view_hidden';
@@ -1272,7 +1316,9 @@ function drawStatus() {
   document.querySelectorAll('#lights .light').forEach(b => b.onclick = () => { $('#light-detail').textContent = L[+b.dataset.i][0] + '：' + L[+b.dataset.i][3]; });
   const W = FEED?.live_wallet, X = FEED?.exec_cost?.total;
   const tiles = [['今日盈亏', uu(W?.pnl_today), '北京 08:00 起'], ['上线以来', uu(W?.pnl_since_live), W ? fundTxt() : ''],
-    ['账户权益', W ? W.equity.toFixed(2) + 'U' : '—', W ? `钱包 ${W.wallet_balance.toFixed(2)}U` : ''], ['总敞口', R ? R.gross.toFixed(0) + 'U' : '—', R ? `本金的 ${R.gross_x_capital.toFixed(2)} 倍 · 净 ${R.net.toFixed(0)}U` : ''],
+    ['KEEL 权益', W ? W.equity.toFixed(2) + 'U' : '—', W ? `共用钱包 ${W.wallet_balance.toFixed(2)}U` : ''],
+    ['KEEL 总敞口', R ? (R.keel_gross ?? R.gross).toFixed(0) + 'U' : '—',
+      R ? `本金的 ${(R.keel_gross_x_capital ?? R.gross_x_capital).toFixed(2)} 倍 · 净 ${uu(R.keel_net ?? R.net, 0)}${W?.tide2_active ? ' · 账户净合并 ' + R.gross.toFixed(0) + 'U' : ''}` : ''],
     ['执行成本', X ? (X.total_bp >= 0 ? '+' : '') + X.total_bp.toFixed(2) + 'bp' : '—', X ? `模型假设 ${X.model_bp.toFixed(0)}bp · ${X.fills} 笔` : '']];
   $('#kpi-tiles').innerHTML = tiles.map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
 }
@@ -1307,7 +1353,7 @@ function drawRisk() {
     .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   $('#risk-kv').innerHTML = [['杠杆设置', Object.entries(R.leverage || {}).map(([k, v]) => `${k.replace('USDC', '')} ${v}x`).join(' · ') || '—'],
     ...(FEED?.tide2?.ledger ? [['敞口拆分', (() => { const L = FEED.tide2.ledger, b = L.live?.active ? L.live : null, t = b ? Object.values(b.notional || {}).reduce((a, x) => a + Math.abs(x), 0) : 0;
-      return `KEEL ${(R.gross - t).toFixed(0)}U · TIDE ${t.toFixed(0)}U${b ? '' : '（影子，未下单）'} · 合计 ${R.gross.toFixed(0)}U`; })()]] : []),
+      return `KEEL ${(R.keel_gross ?? (R.gross - t)).toFixed(0)}U · TIDE ${t.toFixed(0)}U${b ? '' : '（影子，未下单）'} · 交易所净合并 ${R.gross.toFixed(0)}U`; })()]] : []),
     ['钱包余额', W ? W.wallet_balance.toFixed(2) + 'U' : '—'], ['可用余额', W ? W.available.toFixed(2) + 'U' : '—'], ['保证金余额', R.margin?.margin_balance != null ? R.margin.margin_balance.toFixed(2) + 'U' : '—']]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
   const liq = Object.fromEntries((R.liquidation || []).map(x => [x.symbol, x]));
@@ -1420,7 +1466,14 @@ const T2_KEEL_ONLY = ['decisions-card', 'runtime-card', 'latency-live-card', 'po
   'vol-card', 'dhist-card', 'h4-card', 'histpos-card'];
 function t2Data(D) {
   const T = D?.tide2; if (!T || !T.nav?.length) return null;
-  return { ...D, nav: T.nav, paper_start: T.paper_start, paper_seeded_until: T.paper_seeded_until, strategy: 'TIDE2', iterations: FEED?.tide2?.iterations || [], model_intraday: FEED?.tide2?.model?.intraday || null,
+  let nav = T.nav;
+  const extra = FEED?.tide2?.paper_nav;
+  if (Array.isArray(extra) && extra.length) {
+    const lastD = nav[nav.length - 1]?.[0] || '';
+    const add = extra.filter(x => x && x[0] > lastD).map(x => [x[0], +x[1], 'paper']);
+    if (add.length) nav = nav.concat(add);
+  }
+  return { ...D, nav, paper_start: T.paper_start, paper_seeded_until: T.paper_seeded_until, strategy: 'TIDE2', iterations: FEED?.tide2?.iterations || [], model_intraday: FEED?.tide2?.model?.intraday || null,
     positions: null, position_history: [], v6_freeze: T.paper_start };
 }
 function t2Feed(F) {
@@ -1617,10 +1670,10 @@ function drawAcct() {
   const ddT = B ? t2Drawdown(B, L) : null;
   const stopT = B ? (B.latched ? '<span class="badge r">回撤止损</span>' : B.halted_day ? '<span class="badge y">只减不加</span>' : `今日亏损 ${Math.max(0, -(B.day_pnl ?? 0)).toFixed(0)} / ${(L.daily_stop_usd ?? 0).toFixed(0)}U · ${ddT.title} ${ddT.current} · ${ddT.limit}`) : (L.mode ? '影子，未下单' : '—');
   const rows = [
-    ['KEEL', `${capK != null ? (+capK).toFixed(0) + 'U' : '—'}`, (+W.equity).toFixed(2) + 'U', uu(W.pnl_today), uu(W.pnl_since_live), fund != null ? pct(fund - 1, 2) + '（单位净值）' : '—', (R ? (R.gross - t2g).toFixed(0) : '—') + 'U', stopK],
+    ['KEEL', `${capK != null ? (+capK).toFixed(0) + 'U' : '—'}`, (+W.equity).toFixed(2) + 'U', uu(W.pnl_today), uu(W.pnl_since_live), fund != null ? pct(fund - 1, 2) + '（单位净值）' : '—', (R ? (R.keel_gross ?? (R.gross - t2g)).toFixed(0) : '—') + 'U', stopK],
     ['TIDE', cap2 != null ? `${(+cap2).toFixed(0)}U（记账）` : '—', cap2 != null ? (cap2 + (+adj.pnl_since_live || 0)).toFixed(2) + 'U' : '—', uu(adj.pnl_today), uu(adj.pnl_since_live),
       cap2 ? pct((+adj.pnl_since_live || 0) / cap2, 2) + '（占记账保证金）' : '—', t2g.toFixed(0) + 'U', stopT],
-    ['<b>账户合计</b>', '—', `<b>${(+A.equity).toFixed(2)}U</b>`, `<b>${uu(A.pnl_today)}</b>`, `<b>${uu(A.pnl_since_live)}</b>`, '—', `<b>${R ? R.gross.toFixed(0) : '—'}U</b>`,
+    ['<b>账户合计</b>', '—', `<b>${(+A.equity).toFixed(2)}U</b>`, `<b>${uu(A.pnl_today)}</b>`, `<b>${uu(A.pnl_since_live)}</b>`, '—', `<b>${R ? R.gross.toFixed(0) : '—'}U</b><span class="sub">（净合并）</span>`,
       R ? `保证金占用 ${pp(R.margin_use, 1)}` : '—']];
   $('#acct-tab').innerHTML = '<tr><th>策略</th><th>本金</th><th>权益</th><th>今日盈亏</th><th>上线以来盈亏</th><th>收益率</th><th>持仓名义</th><th>风控</th></tr>' +
     rows.map(r => `<tr>${r.map((c, i) => `<td${i === 7 ? ' style="min-width:200px;white-space:normal"' : ''}>${c}</td>`).join('')}</tr>`).join('');
@@ -1790,7 +1843,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 31;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 32;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
