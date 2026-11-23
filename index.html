@@ -1353,8 +1353,12 @@ function drawRisk() {
     ['止损剩余', rem == null ? '—' : rem.toFixed(1) + 'U', `今日亏损 ${R.daily_loss == null ? '—' : R.daily_loss.toFixed(2)}U / ${stop}U` + barc(used, 2 / 3, 1)]]
     .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   $('#risk-kv').innerHTML = [['杠杆设置', Object.entries(R.leverage || {}).map(([k, v]) => `${k.replace('USDC', '')} ${v}x`).join(' · ') || '—'],
-    ...(FEED?.tide2?.ledger ? [['敞口拆分', (() => { const L = FEED.tide2.ledger, b = L.live?.active ? L.live : null, t = b ? Object.values(b.notional || {}).reduce((a, x) => a + Math.abs(x), 0) : 0;
-      return `KEEL ${(R.keel_gross ?? (R.gross - t)).toFixed(0)}U · TIDE ${t.toFixed(0)}U${b ? '' : '（影子，未下单）'} · 交易所净合并 ${R.gross.toFixed(0)}U`; })()]] : []),
+    ...(FEED?.tide2?.ledger || R.exposure_split ? [['敞口拆分', (() => {
+      const ex = R.exposure_split;
+      if (ex) return `KEEL ${ex.keel_gross.toFixed(0)}U · TIDE ${ex.tide2_gross.toFixed(0)}U${ex.tide2_active ? '' : '（影子，未下单）'} · 交易所净合并 ${ex.total_net_gross.toFixed(0)}U`;
+      const L = FEED.tide2.ledger, b = L.live?.active ? L.live : null, t = b ? Object.values(b.notional || {}).reduce((a, x) => a + Math.abs(x), 0) : 0;
+      return `KEEL ${(R.keel_gross ?? (R.gross - t)).toFixed(0)}U · TIDE ${t.toFixed(0)}U${b ? '' : '（影子，未下单）'} · 交易所净合并 ${R.gross.toFixed(0)}U`;
+    })()]] : []),
     ['钱包余额', W ? W.wallet_balance.toFixed(2) + 'U' : '—'], ['可用余额', W ? W.available.toFixed(2) + 'U' : '—'], ['保证金余额', R.margin?.margin_balance != null ? R.margin.margin_balance.toFixed(2) + 'U' : '—']]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
   const liq = Object.fromEntries((R.liquidation || []).map(x => [x.symbol, x]));
@@ -1407,8 +1411,8 @@ function t2Drawdown(B, L) {
 }
 function drawTide2() {
   const T = FEED?.tide2; $('#tide2-card').hidden = !T && !DATA?.tide2; if (!T) return;
-  const M = T.model || {}, L = T.ledger || {}, G = T.target || {}, W = (T2_ACTIVE && T2_RAW ? T2_RAW.f : FEED)?.live_wallet;   // the account wallet (the TIDE2 view's own is virtual)
-  const mode = { off: '关闭', shadow: '影子（不下单）', live: '实盘', error: '出错' }[G.mode || L.mode] || (G.mode || L.mode || '—');
+  const M = T.model || {}, L = T.ledger || {}, G = T.target || {}, TD = T.display || {}, W = (T2_ACTIVE && T2_RAW ? T2_RAW.f : FEED)?.live_wallet;   // the account wallet (the TIDE2 view's own is virtual)
+  const mode = TD.mode_label || { off: '关闭', shadow: '影子（不下单）', live: '实盘', error: '出错' }[G.mode || L.mode] || (G.mode || L.mode || '—');
   const B = (L.mode === 'live' && L.live?.active) ? L.live : L.paper || {};
   const bjt = s => s ? bj(String(s).replace(' ', 'T') + (String(s).endsWith('Z') ? '' : 'Z')).slice(5) : '—';
   $('#tide2-meta').textContent = `模式 ${mode} · 下单基数 ${L.base_usd ?? G.base_usd ?? '—'}U · 模型 ${bjt(M.minute_utc)}（${fmtAge(ageS(M.generated_at_utc))}）· 账本 ${fmtAge(ageS(L.updated_utc))}`;
@@ -1440,7 +1444,8 @@ function drawTide2() {
       (PB ? `<td>${(+(PB.q || {})[s] || 0).toFixed(4)}</td><td>${epx((PB.avg || {})[s])}</td>` : '') +
       `<td>${x.keel_other_raw != null ? (+x.keel_other_raw).toFixed(4) : '—'}</td><td>${x.other_qty_merged ?? '—'}</td></tr>`; }).join('') || `<tr><td colspan="${PB ? 9 : 7}">无</td></tr>`);
   const legs = M.legs || {}, fac = M.fac || {}, w = M.weights?.w || {};
-  const legDisp = l => M.strategy_version === 'v2.5' ? ({ 'FS-5': 'FS6S1', 'EH4': 'EH4OF' }[l] || l) : l;
+  const legLabels = T.display?.leg_labels || (M.strategy_version === 'v2.5' ? { 'FS-5': 'FS6S1', 'EH4': 'EH4OF' } : {});
+  const legDisp = l => legLabels[l] || l;
   const coins = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT'];
   $('#tide2-legs').innerHTML = `<tr><th>腿</th><th>权重</th><th>系数</th>${coins.map(c => `<th>${c.replace('USDT', '')}</th>`).join('')}</tr>` +
     Object.keys(legs).map(l => `<tr><td>${esc(legDisp(l))}</td><td>${w[l] ?? '—'}</td><td>${fac[l] != null ? (+fac[l]).toFixed(1) : '—'}</td>${coins.map(c => { const v = (M.contrib || {})[l]?.[c]; return `<td>${v == null ? '—' : pct(v, 2)}</td>`; }).join('')}</tr>`).join('') +
@@ -1448,15 +1453,6 @@ function drawTide2() {
   const tr = Object.entries(M.active_trades || {}).flatMap(([l, xs]) => (xs || []).map(x => ({ ...x, leg: l })));
   $('#tide2-trades').innerHTML = '<tr><th>腿</th><th>币</th><th>方向</th><th>入场（北京）</th><th>入场价</th><th>止盈</th><th>止损</th></tr>' +
     (tr.map(x => `<tr><td>${esc(legDisp(x.leg))}${x.member ? ' · ' + esc(x.sleeve) + '/' + x.member : ''}</td><td>${esc(String(x.sym).replace('USDT', ''))}</td><td>${x.side > 0 ? '多' : '空'}</td><td>${bjt(x.entry_utc)}</td><td>${(+x.entry_vwap).toFixed(2)}</td><td>${x.tp ? (+x.tp).toFixed(2) : '—'}</td><td>${x.stop ? (+x.stop).toFixed(2) : '—'}</td></tr>`).join('') || '<tr><td colspan="7">无</td></tr>');
-  return;
-  const P = [];
-  if (P.length < 2) { $('#tide2-curve').innerHTML = '<div class="note">数据不足</div>'; return; }
-  const W_ = 760, H_ = 180, x0 = P[0][0], x1 = P[P.length - 1][0], ys = P.flatMap(p => [p[1], p[2]]).filter(v => v != null), lo = Math.min(0, ...ys), hi = Math.max(0, ...ys) || 1;
-  const X = t => (t - x0) / Math.max(1, x1 - x0) * (W_ - 50) + 45, Y = v => H_ - 20 - (v - lo) / Math.max(1e-9, hi - lo) * (H_ - 35);
-  const line = (i, c) => { const q = P.filter(p => p[i] != null); return q.length > 1 ? `<path d="${q.map((p, j) => (j ? 'L' : 'M') + X(p[0]).toFixed(1) + ',' + Y(p[i]).toFixed(1)).join('')}" fill="none" stroke="${c}" stroke-width="1.6"/>` : ''; };
-  $('#tide2-curve').innerHTML = `<svg viewBox="0 0 ${W_} ${H_}" style="width:100%;height:auto"><line x1="45" x2="${W_ - 5}" y1="${Y(0)}" y2="${Y(0)}" stroke="currentColor" stroke-opacity=".25"/>` +
-    `<text x="40" y="${Y(hi) + 4}" text-anchor="end" font-size="10" fill="currentColor">${hi.toFixed(0)}</text><text x="40" y="${Y(lo) + 4}" text-anchor="end" font-size="10" fill="currentColor">${lo.toFixed(0)}</text>` +
-    line(1, '#999') + line(2, '#2f6fde') + `</svg><div class="note">灰：纸面账本（按目标发布当分钟 VWAP 成交）；蓝：实盘账本（真实成交分账）。</div>`;
 }
 // ---- KEEL / TIDE2 strategy view (2026-11-16): same chart functions, TIDE2 data swapped in while they run.
 let STRAT = (() => { try { return localStorage.getItem('v6_strat') === 'TIDE2' ? 'TIDE2' : 'KEEL'; } catch (e) { return 'KEEL'; } })();
@@ -1534,10 +1530,12 @@ function t2Notes() {
       ['TIDE 止损', B.latched ? '已锁定' : B.halted_day || B.nav_drawdown?.hold_risk ? '只减不加' : '正常', `单日 −${(L.daily_stop_usd ?? 0).toFixed(0)}U`]]
       .map(([k, v, n]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join('');
   }
-  const t2Ver = FEED?.tide2?.perf?.strategy || (FEED?.tide2?.model?.strategy_version ? `TIDE ${FEED.tide2.model.strategy_version}` : 'TIDE v2.5');
+  const TD = FEED?.tide2?.display || DATA?.tide2?.display || {};
+  const t2Ver = TD.strategy_label || FEED?.tide2?.perf?.strategy || (FEED?.tide2?.model?.strategy_version ? `TIDE ${FEED.tide2.model.strategy_version}` : 'TIDE v2.5');
+  const navDesc = TD.nav_desc || '7 条活跃腿（IM-1 浅回调锁仓 + EH4OF + FS6S1，移除 CTA_4H），按 120 天滚动波动归一、IS 10% 年化波动定标';
   $('#meta').textContent = `${t2Ver} · 数据截至 ${D.nav[D.nav.length - 1][0]}（UTC）· 回测至 ${D.nav.filter(x => x[2] === 'bt').slice(-1)[0]?.[0] || '—'}，纸面自 ${D.paper_start}` +
     (D.paper_seeded_until ? `（至 ${D.paper_seeded_until} 为补记）` : '') + ` · 下单基数 ${FEED?.__t2?.base ?? 5000}U · ${FEED?.tide2?.ledger?.mode === 'live' ? '实盘' : '影子模式，未下单'}`;
-  $('#navnote').textContent = `${t2Ver} 研究日收益（7 条活跃腿（IM-1 浅回调锁仓 + EH4OF + FS6S1，移除 CTA_4H），按 120 天滚动波动归一、IS 10% 年化波动定标）至 ${D.nav.filter(x => x[2] === 'bt').slice(-1)[0]?.[0]}；纸面自 ${D.paper_start}，` +
+  $('#navnote').textContent = `${t2Ver} 研究日收益（${navDesc}）至 ${D.nav.filter(x => x[2] === 'bt').slice(-1)[0]?.[0]}；纸面自 ${D.paper_start}，` +
     (D.paper_seeded_until ? `${D.paper_start} 到 ${D.paper_seeded_until} 按研究纸面结果补记，` : '') + '之后由服务器每天第一次算出时记录、不再改写。此曲线为模型收益，未代表实盘账户收益。';
   const tm = DATA?.tide2?.track_meta || {};
   $('#tracknote').textContent = `${t2Ver}，以纸面开始前一日（${D.paper_start} 之前）为 1。` +
@@ -1549,9 +1547,10 @@ function t2Notes() {
 }
 function stratChrome() {
   const t2 = STRAT === 'TIDE2' && !!t2Data(DATA);
-  const t2Ver = FEED?.tide2?.perf?.strategy || 'TIDE v2.5';
+  const TD = FEED?.tide2?.display || DATA?.tide2?.display || {};
+  const t2Ver = TD.strategy_label || FEED?.tide2?.perf?.strategy || 'TIDE v2.5';
   $('#title').textContent = t2 ? `${t2Ver} · 跟踪` : 'KEEL 龙骨 · 跟踪';
-  const wh = document.querySelector('#wallet-card h2'); if (wh) wh.textContent = t2 ? `TIDE 实盘账本（按真实成交分账，与账户同一个 5 分钟快照，含未平仓盈亏；钱包余额为记账保证金 ${FEED?.tide2?.capital_usd ?? '—'}U，下单基数 ${FEED?.tide2?.base_usd ?? '—'}U）` : '实盘账户（币安 USDC 合约，每 5 分钟）';
+  const wh = document.querySelector('#wallet-card h2'); if (wh) wh.textContent = t2 ? (TD.wallet_title || `TIDE 实盘账本（按真实成交分账，与账户同一个 5 分钟快照，含未平仓盈亏；钱包余额为记账保证金 ${FEED?.tide2?.capital_usd ?? '—'}U，下单基数 ${FEED?.tide2?.base_usd ?? '—'}U）`) : '实盘账户（币安 USDC 合约，每 5 分钟）';
   const sel = document.getElementById('stratsel'); if (sel) sel.value = t2 ? 'TIDE2' : 'KEEL';
   TAB_OF['tide2-card'] = t2 ? 'model' : '-';
   for (const id of T2_KEEL_ONLY) { const el = document.getElementById(id); if (el && t2 && !el.hidden) { el.hidden = true; T2_HID.add(id); } }
@@ -1656,38 +1655,70 @@ function drawAcctNav(P, wa, wb) {
   addEventListener('resize', () => { if (TAB === 'tide2') redraw(); });
 })();
 function drawAcct() {
-  const W = FEED?.live_wallet, T = FEED?.tide2, R = FEED?.risk, S = FEED?.status, L = T?.ledger || {};
-  $('#acct-card').hidden = !W; if (!W) return;
-  const A = W.account || { equity: W.equity, pnl_since_live: W.pnl_since_live, pnl_today: W.pnl_today };
-  const t2live = !!(L.mode === 'live' && L.live?.active), B = t2live ? L.live : null;
-  const t2g = B ? Object.values(B.notional || {}).reduce((a, x) => a + Math.abs(x), 0) : 0;
-  const cap2 = T?.capital_usd ?? L.capital_usd ?? null, adj = W.tide2_adjust || { pnl_since_live: 0, pnl_today: 0 };
-  const capK = SZ().capital;
-  const fund = (() => { const p = FEED?.live_curve?.points; return p?.length ? p[p.length - 1][5] : null; })();
-  const bar = (v, lim) => lim ? ` <span class="sub">${(Math.max(0, v) / lim * 100).toFixed(0)}%</span>` : '';
-  const DDk = R?.drawdown, ddStop = SZ().dd_stop;
-  const stopK = S ? (S.halted ? '<span class="badge r">单日熔断</span>' : DDk?.latched ? '<span class="badge r">回撤止损</span>' :
-    `今日亏损 ${Math.max(0, S.daily_loss ?? 0).toFixed(0)} / ${(S.daily_loss_stop ?? 0).toFixed(0)}U · 回撤 ${DDk ? pct(Math.min(0, DDk.dd ?? 0), 1) : '—'}${ddStop ? ' / −' + (ddStop * 100).toFixed(0) + '%' : ''}`) : '—';
-  const ddT = B ? t2Drawdown(B, L) : null;
-  const stopT = B ? (B.latched ? '<span class="badge r">回撤止损</span>' : B.halted_day ? '<span class="badge y">只减不加</span>' : `今日亏损 ${Math.max(0, -(B.day_pnl ?? 0)).toFixed(0)} / ${(L.daily_stop_usd ?? 0).toFixed(0)}U · ${ddT.title} ${ddT.current} · ${ddT.limit}`) : (L.mode ? '影子，未下单' : '—');
-  const rows = [
-    ['KEEL', `${capK != null ? (+capK).toFixed(0) + 'U' : '—'}`, (+W.equity).toFixed(2) + 'U', uu(W.pnl_today), uu(W.pnl_since_live), fund != null ? pct(fund - 1, 2) + '（单位净值）' : '—', (R ? (R.keel_gross ?? (R.gross - t2g)).toFixed(0) : '—') + 'U', stopK],
-    ['TIDE', cap2 != null ? `${(+cap2).toFixed(0)}U（记账）` : '—', cap2 != null ? (cap2 + (+adj.pnl_since_live || 0)).toFixed(2) + 'U' : '—', uu(adj.pnl_today), uu(adj.pnl_since_live),
-      cap2 ? pct((+adj.pnl_since_live || 0) / cap2, 2) + '（占记账保证金）' : '—', t2g.toFixed(0) + 'U', stopT],
-    ['<b>账户合计</b>', '—', `<b>${(+A.equity).toFixed(2)}U</b>`, `<b>${uu(A.pnl_today)}</b>`, `<b>${uu(A.pnl_since_live)}</b>`, '—', `<b>${R ? R.gross.toFixed(0) : '—'}U</b><span class="sub">（净合并）</span>`,
-      R ? `保证金占用 ${pp(R.margin_use, 1)}` : '—']];
+  const W = FEED?.live_wallet, T = FEED?.tide2, R = FEED?.risk, S = FEED?.status, L = T?.ledger || {}, AS = FEED?.account_summary;
+  $('#acct-card').hidden = !W && !AS; if (!W && !AS) return;
+  const formatKeelStop = (kr, ddStop) => {
+    if (kr) {
+      if (kr.state === 'halted') return '<span class="badge r">单日熔断</span>';
+      if (kr.state === 'latched') return '<span class="badge r">回撤止损</span>';
+      return `今日亏损 ${Math.max(0, kr.daily_loss ?? 0).toFixed(0)} / ${(kr.daily_loss_stop ?? 0).toFixed(0)}U · 回撤 ${kr.dd != null ? pct(Math.min(0, kr.dd), 1) : '—'}${kr.dd_stop ? ' / −' + (kr.dd_stop * 100).toFixed(0) + '%' : ''}`;
+    }
+    const DDk = R?.drawdown;
+    return S ? (S.halted ? '<span class="badge r">单日熔断</span>' : DDk?.latched ? '<span class="badge r">回撤止损</span>' :
+      `今日亏损 ${Math.max(0, S.daily_loss ?? 0).toFixed(0)} / ${(S.daily_loss_stop ?? 0).toFixed(0)}U · 回撤 ${DDk ? pct(Math.min(0, DDk.dd ?? 0), 1) : '—'}${ddStop ? ' / −' + (ddStop * 100).toFixed(0) + '%' : ''}`) : '—';
+  };
+  const formatTideStop = (tr, L_, B_) => {
+    if (tr) {
+      if (!tr.active) return tr.mode ? '影子，未下单' : '—';
+      if (tr.latched) return '<span class="badge r">回撤止损</span>';
+      if (tr.halted_day) return '<span class="badge y">只减不加</span>';
+      const ddTxt = tr.nav_drawdown ? (tr.nav_drawdown.ready ? `净值回撤 ${(100 * tr.nav_drawdown.dd_pct).toFixed(2)}% · 硬锁 ${(100 * tr.nav_drawdown.stop_pct).toFixed(0)}%` : '净值回撤 — · 估值待核对')
+        : `回撤 ${(tr.dd_usd ?? 0).toFixed(1)}U · 硬止损 ${(tr.dd_stop_usd ?? 0).toFixed(0)}U`;
+      return `今日亏损 ${Math.max(0, tr.daily_loss ?? 0).toFixed(0)} / ${(tr.daily_stop_usd ?? 0).toFixed(0)}U · ${ddTxt}`;
+    }
+    const ddT = B_ ? t2Drawdown(B_, L_) : null;
+    return B_ ? (B_.latched ? '<span class="badge r">回撤止损</span>' : B_.halted_day ? '<span class="badge y">只减不加</span>' : `今日亏损 ${Math.max(0, -(B_.day_pnl ?? 0)).toFixed(0)} / ${(L_.daily_stop_usd ?? 0).toFixed(0)}U · ${ddT.title} ${ddT.current} · ${ddT.limit}`) : (L_.mode ? '影子，未下单' : '—');
+  };
+  let rows, cap2View, obsAt, ledUpd;
+  if (AS) {
+    const K = AS.keel || {}, TD = AS.tide2 || {}, TOT = AS.total || {};
+    cap2View = TD.capital_u ?? '—'; obsAt = AS.observed_at_utc; ledUpd = AS.ledger_updated_utc;
+    rows = [
+      ['KEEL', K.capital_u != null ? (+K.capital_u).toFixed(0) + 'U' : '—', K.equity_u != null ? (+K.equity_u).toFixed(2) + 'U' : '—', uu(K.pnl_today_u), uu(K.pnl_since_live_u),
+        K.return_pct != null ? pct(K.return_pct, 2) + '（单位净值）' : '—', (K.gross_u != null ? (+K.gross_u).toFixed(0) : '—') + 'U', formatKeelStop(K.risk, SZ().dd_stop)],
+      ['TIDE', TD.capital_u != null ? (+TD.capital_u).toFixed(0) + 'U（记账）' : '—', TD.equity_u != null ? (+TD.equity_u).toFixed(2) + 'U' : '—', uu(TD.pnl_today_u), uu(TD.pnl_since_live_u),
+        TD.return_pct != null ? pct(TD.return_pct, 2) + '（占记账保证金）' : '—', (TD.gross_u ?? 0).toFixed(0) + 'U', formatTideStop(TD.risk, L, null)],
+      ['<b>账户合计</b>', '—', `<b>${TOT.equity_u != null ? (+TOT.equity_u).toFixed(2) + 'U' : '—'}</b>`, `<b>${uu(TOT.pnl_today_u)}</b>`, `<b>${uu(TOT.pnl_since_live_u)}</b>`, '—',
+        `<b>${TOT.gross_u != null ? (+TOT.gross_u).toFixed(0) : '—'}U</b><span class="sub">（净合并）</span>`, TOT.margin_use != null ? `保证金占用 ${pp(TOT.margin_use, 1)}` : '—'],
+    ];
+  } else {
+    const A = W.account || { equity: W.equity, pnl_since_live: W.pnl_since_live, pnl_today: W.pnl_today };
+    const t2live = !!(L.mode === 'live' && L.live?.active), B = t2live ? L.live : null;
+    const t2g = B ? Object.values(B.notional || {}).reduce((a, x) => a + Math.abs(x), 0) : 0;
+    const cap2 = T?.capital_usd ?? L.capital_usd ?? null, adj = W.tide2_adjust || { pnl_since_live: 0, pnl_today: 0 };
+    const capK = SZ().capital;
+    const fund = (() => { const p = FEED?.live_curve?.points; return p?.length ? p[p.length - 1][5] : null; })();
+    cap2View = cap2 ?? '—'; obsAt = W.observed_at_utc; ledUpd = L.updated_utc;
+    rows = [
+      ['KEEL', `${capK != null ? (+capK).toFixed(0) + 'U' : '—'}`, (+W.equity).toFixed(2) + 'U', uu(W.pnl_today), uu(W.pnl_since_live), fund != null ? pct(fund - 1, 2) + '（单位净值）' : '—', (R ? (R.keel_gross ?? (R.gross - t2g)).toFixed(0) : '—') + 'U', formatKeelStop(null, SZ().dd_stop)],
+      ['TIDE', cap2 != null ? `${(+cap2).toFixed(0)}U（记账）` : '—', cap2 != null ? (cap2 + (+adj.pnl_since_live || 0)).toFixed(2) + 'U' : '—', uu(adj.pnl_today), uu(adj.pnl_since_live),
+        cap2 ? pct((+adj.pnl_since_live || 0) / cap2, 2) + '（占记账保证金）' : '—', t2g.toFixed(0) + 'U', formatTideStop(null, L, B)],
+      ['<b>账户合计</b>', '—', `<b>${(+A.equity).toFixed(2)}U</b>`, `<b>${uu(A.pnl_today)}</b>`, `<b>${uu(A.pnl_since_live)}</b>`, '—', `<b>${R ? R.gross.toFixed(0) : '—'}U</b><span class="sub">（净合并）</span>`,
+        R ? `保证金占用 ${pp(R.margin_use, 1)}` : '—'],
+    ];
+  }
   $('#acct-tab').innerHTML = '<tr><th>策略</th><th>本金</th><th>权益</th><th>今日盈亏</th><th>上线以来盈亏</th><th>收益率</th><th>持仓名义</th><th>风控</th></tr>' +
     rows.map(r => `<tr>${r.map((c, i) => `<td${i === 7 ? ' style="min-width:200px;white-space:normal"' : ''}>${c}</td>`).join('')}</tr>`).join('');
-  $('#acct-meta').textContent = `钱包快照 ${bj(W.observed_at_utc)}（每 5 分钟）· TIDE 账本 ${fmtAge(ageS(L.updated_utc))}`;
+  $('#acct-meta').textContent = `钱包快照 ${bj(obsAt)}（每 5 分钟）· TIDE 账本 ${fmtAge(ageS(ledUpd))}`;
   $('#acct-note').textContent = `账户只有一个：KEEL 和 TIDE 共用保证金，交易所只看到两者合并后的净持仓。TIDE 的盈亏按真实成交分账（TIDE 页"实盘账本"），KEEL = 账户 − TIDE，所以 KEEL + TIDE = 账户合计。` +
-    `TIDE 的 ${cap2 ?? '—'}U 是记账保证金，只用来算 TIDE 自己的收益率，没有从账户里划出，KEEL 的本金和杠杆不变。今日从北京 08:00（UTC 00:00）起算。`;
+    `TIDE 的 ${cap2View}U 是记账保证金，只用来算 TIDE 自己的收益率，没有从账户里划出，KEEL 的本金和杠杆不变。今日从北京 08:00（UTC 00:00）起算。`;
   if (TAB === 'tide2') drawAcctCharts();
 }
 function drawAttrib() {
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
   const sc = A.score;
   $('#attrib-score').textContent = (sc ? `偏差分数（${sc.days} 个完整交易日）：年化跟踪误差 ${pct(sc.te_ann, 2)} · 日均绝对偏差 ${sc.mean_abs_bp.toFixed(1)}bp · 累计偏差 ${uu(sc.cum_gap_u)}` : `偏差分数：样本不足（完整交易日 ${A.full_days}/${A.min_days_for_score}）`) +
-    (A.strategy === 'TIDE2' ? '。TIDE：纸面 = 纸面账本（目标发布当分钟 VWAP 成交，扣 1.5bp）；实盘 = 共用账户里分给 TIDE 的成交、手续费和资金费；模型自身 = 按目标数量持有（不成交、无成本）对纸面的差；TIDE 目标不取整，取整差额归 KEEL，故取整恒为 0；执行成本 = 实盘成交价对记账时标记价，扣手续费；窗口从前一天最后一条记录到当天最后一条，天与天首尾相接。标“估算”的日子（11-16 15:12 至 11-18 08:38 UTC）为事后回补，标记价按分钟 K 线估算，残差主要来自这个估算；之后账本逐分钟记录，残差为 0。' : '');
+    (A.strategy === 'TIDE2' ? (FEED?.tide2?.display?.attrib_note || '。TIDE：纸面 = 纸面账本（目标发布当分钟 VWAP 成交，扣 1.5bp）；实盘 = 共用账户里分给 TIDE 的成交、手续费和资金费；模型自身 = 按目标数量持有（不成交、无成本）对纸面的差；TIDE 目标不取整，取整差额归 KEEL，故取整恒为 0；执行成本 = 实盘成交价对记账时标记价，扣手续费；窗口从前一天最后一条记录到当天最后一条，天与天首尾相接。标“估算”的日子（11-16 15:12 至 11-18 08:38 UTC）为事后回补，标记价按分钟 K 线估算，残差主要来自这个估算；之后账本逐分钟记录，残差为 0。') : '');
   const c = v => `<td>${uu(v, 3)}</td>`;
   $('#attrib-tab').innerHTML = '<tr><th>交易日</th><th>窗口（北京）</th><th>纸面</th><th>实盘</th><th>差额</th><th>模型自身</th><th>取整</th><th>时点</th><th>执行成本</th><th>资金费</th><th>残差</th></tr>' +
     [...A.days].reverse().map(d => `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}${d.estimated ? ' <span class="badge">估算</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(d.paper)}${c(d.live)}<td><b>${uu(d.gap, 3)}</b></td>${c(d.model_vs_ideal)}${c(d.rounding)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(d.residual)}</tr>`).join('');
@@ -1765,11 +1796,12 @@ function drawPerf() {
   $('#perf-kv').innerHTML = !m ? '' : [['累计收益', pct(m.total, 2)], ['年化收益', pct(m.cagr, 1)], ['年化波动', pp(m.vol, 1)], ['夏普', f(m.sharpe)], ['Sortino', f(m.sortino)], ['Calmar', f(m.calmar)],
     ['最大回撤', pct(m.mdd, 2)], ['最长回撤', m.mdd_days + ' 天'], ['胜率', pp(m.win, 1)], ['盈亏比', f(m.pl_ratio)], ['最好一天', pct(m.best, 2)], ['最差一天', pct(m.worst, 2)]]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
-  const SEGN = ['v6', 'KEEL CF'];
+  const SEGN = P.segment_labels || ['v6', 'KEEL CF'];
+  const stratNote = P.strategy_note != null ? P.strategy_note : (P.strategy === 'KEEL CF' ? '（回测为样本内参数下的完整历史；纸面自 2026-10-27 起，切换日之前为回放，之后逐日首次记录）' : (String(P.strategy || '').startsWith('TIDE') ? '（7 条活跃腿：IM-1 浅回调锁仓 + EH4OF + FS6S1，移除 CTA_4H，120 天滚动波动归一）' : ''));
   $('#perf-seg').innerHTML = PERF_SRC === 'live'
     ? (B?.segments?.length ? '按策略版本分段（迭代日起算新版本）：' + B.segments.map((g, i) => `<b>${SEGN[i] || '版本 ' + (i + 1)}</b> ${g.start} → ${g.end}（${g.days} 天）累计 ${pct(g.metrics?.total ?? 0, 2)}，最大回撤 ${pct(g.metrics?.mdd ?? 0, 2)}`).join('；') +
        (ITERS().length ? `。迭代点：${ITERS().map(i => `${bj(i.t)}（北京）${i.label}`).join('；')}` : '') : '')
-    : `模型：${P.strategy || 'v6'}${P.strategy === 'KEEL CF' ? '（回测为样本内参数下的完整历史；纸面自 2026-10-27 起，切换日之前为回放，之后逐日首次记录）' : (String(P.strategy || '').startsWith('TIDE') ? '（7 条活跃腿：IM-1 浅回调锁仓 + EH4OF + FS6S1，移除 CTA_4H，120 天滚动波动归一）' : '')}`;
+    : `模型：${P.strategy || 'v6'}${stratNote}`;
   const full = B && !B.insufficient && B.rolling_sharpe;
   $('#perf-full').style.display = full ? '' : 'none'; $('#perf-short').style.display = B && !full ? '' : 'none';
   charts.rollsr && charts.rollsr.destroy(); charts.hist && charts.hist.destroy();
@@ -1844,7 +1876,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 33;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 34;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
