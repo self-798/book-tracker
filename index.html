@@ -154,7 +154,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <h2>实盘对纸面：偏差与归因</h2>
       <div class="sub" id="attrib-score"></div>
       <div class="scroll"><table id="attrib-tab"></table></div>
-      <div class="note">每天只比较同一时间窗口（当天第一条到最后一条归因记录，上线当天从上线后开始）。差额 = 实盘 − 纸面 = 模型自身（理想仓位 − 纸面：模型成本假设、VWAP 成交时点、模型资金费）+ 取整（取整目标 − 理想仓位）+ 时点（实际持仓 − 取整目标：挂单等待/改价期间）+ 执行成本（−滑点 − 手续费）+ 资金费（实际）+ 残差。理想仓位 = 模型权重 × 下单基数 ÷ 价格。单位 U。偏差分数需要至少 5 个完整交易日。</div>
+      <div class="note">差额是同窗实盘减纸面。模型自身是理想持仓盯市与原纸面的差，包含模型成交、费用和资金费口径。时点反映实际持仓与目标的差，执行成本含滑点和手续费，资金费取实盘记账。单位 U。偏差分数使用原纸面，需要至少 5 个完整交易日。</div>
     </div>
 
     <div class="card" id="decisions-card" hidden>
@@ -1762,12 +1762,16 @@ function drawAcct() {
 }
 function drawAttrib() {
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
-  const sc = A.score;
+  const sc = A.score, keel = A.strategy !== 'TIDE2';
   $('#attrib-score').textContent = (sc ? `偏差分数（${sc.days} 个完整交易日）：年化跟踪误差 ${pct(sc.te_ann, 2)} · 日均绝对偏差 ${sc.mean_abs_bp.toFixed(1)}bp · 累计偏差 ${uu(sc.cum_gap_u)}` : `偏差分数：样本不足（完整交易日 ${A.full_days}/${A.min_days_for_score}）`) +
     (A.strategy === 'TIDE2' ? (FEED?.tide2?.display?.attrib_note || '。TIDE：纸面 = 纸面账本（目标发布当分钟 VWAP 成交，扣 1.5bp）；实盘 = 共用账户里分给 TIDE 的成交、手续费和资金费；模型自身 = 按目标数量持有（不成交、无成本）对纸面的差；TIDE 目标不取整，取整差额归 KEEL，故取整恒为 0；执行成本 = 实盘成交价对记账时标记价，扣手续费；窗口从前一天最后一条记录到当天最后一条，天与天首尾相接。标“估算”的日子（11-16 15:12 至 11-18 08:38 UTC）为事后回补，标记价按分钟 K 线估算，残差主要来自这个估算；之后账本逐分钟记录，残差为 0。') : '');
+  if (keel) $('#attrib-score').textContent += '。KEEL：原纸面按配置名义折算，同名义纸面按已发布目标的实际生效名义分段折算。两列共用实盘快照所在分钟；同名义纸面是估算，缩仓交易成本仍体现在实盘。历史缺少目标定仓记录时，同名义纸面留空，目标余差含未拆分的仓位变化。';
   const c = v => `<td>${uu(v, 3)}</td>`;
-  $('#attrib-tab').innerHTML = '<tr><th>交易日</th><th>窗口（北京）</th><th>纸面</th><th>实盘</th><th>差额</th><th>模型自身</th><th>取整</th><th>时点</th><th>执行成本</th><th>资金费</th><th>残差</th></tr>' +
-    [...A.days].reverse().map(d => `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}${d.estimated ? ' <span class="badge">估算</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(d.paper)}${c(d.live)}<td><b>${uu(d.gap, 3)}</b></td>${c(d.model_vs_ideal)}${c(d.rounding)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(d.residual)}</tr>`).join('');
+  const riskHead = keel ? '<th>同名义纸面</th><th>实盘减同名义纸面</th>' : '';
+  $('#attrib-tab').innerHTML = '<tr><th>交易日</th><th>窗口（北京）</th><th>纸面</th><th>实盘</th><th>差额</th>' + riskHead +
+    '<th>模型自身</th>' + (keel ? '<th>名义调整</th><th>目标余差</th>' : '<th>取整</th>') +
+    '<th>时点</th><th>执行成本</th><th>资金费</th><th>残差</th></tr>' +
+    [...A.days].reverse().map(d => `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}${d.estimated ? ' <span class="badge">估算</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(d.paper)}${c(d.live)}<td><b>${uu(d.gap, 3)}</b></td>${keel ? c(d.risk_paper) + c(d.risk_paper_gap) : ''}${c(d.model_vs_ideal)}${keel ? c(d.risk_sizing) : ''}${c(d.target_residual ?? d.rounding)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(d.residual)}</tr>`).join('');
 }
 function latencyTargetState(current, at = Date.now()) {
   const generated = Date.parse(current.target_generated_at_utc), until = Date.parse(current.target_valid_until_utc);
@@ -1922,7 +1926,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 35;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 36;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
