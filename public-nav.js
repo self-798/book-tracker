@@ -7,6 +7,7 @@
   };
   let strategy = 'KEEL';
   let period = '4h';
+  let backtestScale = 'logarithmic';
 
   const field = (name, key) => document.getElementById('public-' + name + '-' + key);
   const day = seconds => new Date(seconds * 1000).toISOString().slice(0, 10);
@@ -50,7 +51,8 @@
             ticks: { maxTicksLimit: 5, maxRotation: 0, color: css('--text-2'),
               callback: value => day(value / 1000).slice(name === 'live' ? 5 : 0) }
           },
-          y: { grid: { color: css('--grid') }, ticks: { maxTicksLimit: 6, color: css('--text-2') } }
+          y: { type: name === 'backtest' ? backtestScale : 'linear',
+            grid: { color: css('--grid') }, ticks: { maxTicksLimit: 6, color: css('--text-2') } }
         },
         plugins: {
           legend: { display: false },
@@ -84,15 +86,16 @@
     draw(name);
   }
 
-  for (const [group, setValue] of [
-    ['public-strategy', value => { strategy = value; }],
-    ['public-period', value => { period = value; }]
+  for (const [group, setValue, names] of [
+    ['public-strategy', value => { strategy = value; }, Object.keys(panels)],
+    ['public-period', value => { period = value; }, Object.keys(panels)],
+    ['public-scale', value => { backtestScale = value; }, ['backtest']]
   ]) {
     const controls = document.querySelectorAll('#' + group + ' button');
     controls.forEach(button => button.addEventListener('click', () => {
       setValue(button.dataset.value);
       controls.forEach(control => control.setAttribute('aria-pressed', String(control === button)));
-      Object.keys(panels).forEach(draw);
+      names.forEach(draw);
     }));
   }
   Object.keys(panels).forEach(refresh);

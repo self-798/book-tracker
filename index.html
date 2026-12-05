@@ -95,6 +95,8 @@ th { color: var(--text-2); font-weight: 500; font-size: 12px; }
 .public-grid { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:14px; }
 .public-chart-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; column-gap:8px; }
 .public-chart-head h2 { font-size:15px; margin:0; }
+.public-chart-tools { display:flex; align-items:center; gap:8px; }
+.public-chart-tools .public-toggle button { padding:4px 7px; }
 .public-value { font-size:22px; font-weight:650; font-variant-numeric:tabular-nums; }
 .public-plot { position:relative; height:clamp(235px, 35vw, 345px); margin-top:12px; }
 .public-plot p { margin:0; display:grid; height:100%; place-items:center; color:var(--muted); }
@@ -120,7 +122,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     <header class="public-head">
       <div>
         <h1>策略净值</h1>
-        <div class="sub">KEEL / TIDE · 实盘延迟至少 24 小时</div>
+        <div class="sub">币安账号 TIDELINE Capital · 实盘延迟至少 24 小时</div>
       </div>
       <button type="button" id="public-admin" class="public-button" aria-haspopup="dialog">管理员登录</button>
     </header>
@@ -136,12 +138,21 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     </div>
     <div class="public-grid">
       <section class="card" aria-labelledby="public-live-title">
-        <div class="public-chart-head"><h2 id="public-live-title">实盘净值</h2><span class="public-value" id="public-live-value"></span></div>
+        <div class="public-chart-head"><h2 id="public-live-title">实盘以来净值</h2><span class="public-value" id="public-live-value"></span></div>
         <div class="public-plot"><canvas id="public-live-plot" role="img" aria-label="实盘净值曲线" hidden></canvas><p id="public-live-state" role="status">加载净值…</p></div>
         <div class="note public-date" id="public-live-date"></div>
       </section>
       <section class="card" aria-labelledby="public-backtest-title">
-        <div class="public-chart-head"><h2 id="public-backtest-title">样本外回测净值</h2><span class="public-value" id="public-backtest-value"></span></div>
+        <div class="public-chart-head">
+          <h2 id="public-backtest-title">样本外回测净值</h2>
+          <div class="public-chart-tools">
+            <div id="public-scale" class="public-toggle" role="group" aria-label="回测纵轴">
+              <button type="button" data-value="logarithmic" aria-pressed="true">对数</button>
+              <button type="button" data-value="linear" aria-pressed="false">线性</button>
+            </div>
+            <span class="public-value" id="public-backtest-value"></span>
+          </div>
+        </div>
         <div class="public-plot"><canvas id="public-backtest-plot" role="img" aria-label="回测净值曲线" hidden></canvas><p id="public-backtest-state" role="status">加载净值…</p></div>
         <div class="note public-date" id="public-backtest-date"></div>
       </section>
@@ -701,7 +712,7 @@ $('#f').addEventListener('submit', async e => {
   try { await unlock($('#pw').value.trim(), $('#rem').checked); }
   finally { button.disabled = false; }
 });
-$('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); localStorage.removeItem('v6_cache_hist'); } catch (e) {} location.reload(); });
+$('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); localStorage.removeItem('v6_cache_hist'); } catch (e) {} history.replaceState(history.state, '', location.pathname + location.search); location.reload(); });
 const saved = store(true); if (saved) unlock(saved, true);
 
 // The real-time feed (S3, ~40 KB) refreshes every minute on its own; the daily snapshot (GitHub Pages, ~100 KB, changes a
@@ -1551,7 +1562,7 @@ function drawTide2() {
 }
 // ---- KEEL / TIDE2 strategy view (2026-11-16): same chart functions, TIDE2 data swapped in while they run.
 let STRAT = (() => { try { return localStorage.getItem('v6_strat') === 'TIDE2' ? 'TIDE2' : 'KEEL'; } catch (e) { return 'KEEL'; } })();
-try { TAB = localStorage.getItem('v6_tab') || TAB; } catch (e) {} setTimeout(viewToHash, 0);
+try { TAB = localStorage.getItem('v6_tab') || TAB; } catch (e) {}
 let T2_ACTIVE = false;
 if (STRAT === 'TIDE2') { TRACK.range = 'all'; setTimeout(() => document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === 'all')), 0); }
 const T2_KEEL_ONLY = ['decisions-card', 'runtime-card', 'latency-live-card', 'pos-card', 'legs-card',
@@ -1981,7 +1992,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 38;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 39;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
@@ -2039,6 +2050,6 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
-<script src="public-nav.js?v=38" defer></script>
+<script src="public-nav.js?v=39" defer></script>
 </body>
 </html>
