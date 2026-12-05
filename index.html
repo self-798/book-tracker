@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>KEEL 龙骨 · 三币账本跟踪</title>
+<title>KEEL / TIDE · 策略净值</title>
 <style>
 :root {
   color-scheme: light;
@@ -84,9 +84,28 @@ th { color: var(--text-2); font-weight: 500; font-size: 12px; }
 .tag { font-size: 12px; color: var(--text-2); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; margin-left: 6px; }
 .note { color: var(--text-2); font-size: 13px; margin-top: 10px; }
 .mcell { font-size: 13px; }
-#gate { max-width: 380px; margin: 14vh auto 0; }
+.public-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-bottom:22px; }
+.public-head h1 { font-size:clamp(27px, 5vw, 36px); font-weight:700; }
+.public-head .sub { margin-top:5px; }
+.public-controls { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+.public-toggle { display:flex; gap:3px; padding:3px; border:1px solid var(--border); border-radius:9px; background:var(--surface); }
+.public-button, .public-toggle button, #gate-close { font:inherit; font-size:13px; color:var(--text); cursor:pointer; background:transparent; border:0; border-radius:6px; padding:7px 10px; }
+.public-button { border:1px solid var(--border); background:var(--surface); white-space:nowrap; }
+.public-toggle button[aria-pressed="true"] { color:var(--text); background:var(--grid); font-weight:650; }
+.public-grid { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:14px; }
+.public-chart-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; column-gap:8px; }
+.public-chart-head h2 { font-size:15px; margin:0; }
+.public-value { font-size:22px; font-weight:650; font-variant-numeric:tabular-nums; }
+.public-plot { position:relative; height:clamp(235px, 35vw, 345px); margin-top:12px; }
+.public-plot p { margin:0; display:grid; height:100%; place-items:center; color:var(--muted); }
+.public-plot p[hidden] { display:none; }
+.public-date { min-height:1.4em; }
+@media(max-width:720px) { .public-grid { grid-template-columns:minmax(0, 1fr); gap:0; } }
+#gate { width:min(380px, calc(100% - 32px)); max-width:none; margin:auto; color:var(--text); }
+#gate::backdrop { background:rgb(0 0 0 / .45); }
+#gate-close { position:absolute; top:10px; right:10px; }
 #gate input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; }
-#gate button { margin-top: 10px; width: 100%; padding: 10px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+#gate button[type="submit"] { margin-top: 10px; width: 100%; padding: 10px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
 #gate label { font-size: 13px; color: var(--text-2); display: flex; gap: 6px; align-items: center; margin-top: 10px; }
 #err { color: var(--dd); font-size: 13px; min-height: 20px; margin-top: 8px; }
 #app { display: none; }
@@ -97,16 +116,49 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
 </head>
 <body>
 <div class="wrap">
-  <div id="gate" class="card">
-    <h1>KEEL 龙骨 · 三币账本跟踪</h1>
-    <p class="sub">输入访问密钥查看净值与仓位。</p>
+  <main id="public-view">
+    <header class="public-head">
+      <div>
+        <h1>策略净值</h1>
+        <div class="sub">KEEL / TIDE · 实盘延迟至少 24 小时</div>
+      </div>
+      <button type="button" id="public-admin" class="public-button" aria-haspopup="dialog">管理员登录</button>
+    </header>
+    <div class="public-controls">
+      <div id="public-strategy" class="public-toggle" role="group" aria-label="策略">
+        <button type="button" data-value="KEEL" aria-pressed="true">KEEL</button>
+        <button type="button" data-value="TIDE" aria-pressed="false">TIDE</button>
+      </div>
+      <div id="public-period" class="public-toggle" role="group" aria-label="净值粒度">
+        <button type="button" data-value="4h" aria-pressed="true">4 小时</button>
+        <button type="button" data-value="1d" aria-pressed="false">1 日</button>
+      </div>
+    </div>
+    <div class="public-grid">
+      <section class="card" aria-labelledby="public-live-title">
+        <div class="public-chart-head"><h2 id="public-live-title">实盘净值</h2><span class="public-value" id="public-live-value"></span></div>
+        <div class="public-plot"><canvas id="public-live-plot" role="img" aria-label="实盘净值曲线" hidden></canvas><p id="public-live-state" role="status">加载净值…</p></div>
+        <div class="note public-date" id="public-live-date"></div>
+      </section>
+      <section class="card" aria-labelledby="public-backtest-title">
+        <div class="public-chart-head"><h2 id="public-backtest-title">样本外回测净值</h2><span class="public-value" id="public-backtest-value"></span></div>
+        <div class="public-plot"><canvas id="public-backtest-plot" role="img" aria-label="回测净值曲线" hidden></canvas><p id="public-backtest-state" role="status">加载净值…</p></div>
+        <div class="note public-date" id="public-backtest-date"></div>
+      </section>
+    </div>
+    <div class="note">各曲线以各自的起始净值为 1。实盘已剔除出入金影响。时间为 UTC 区间结束时点。回测使用截至 2026-10-22 的冻结数据。</div>
+  </main>
+
+  <dialog id="gate" class="card" aria-labelledby="gate-title">
+    <h2 id="gate-title">管理员登录</h2>
+    <button type="button" id="gate-close" aria-label="关闭">✕</button>
     <form id="f">
-      <input id="pw" type="password" autocomplete="current-password" placeholder="访问密钥" autofocus>
-      <label><input id="rem" type="checkbox" checked style="width:auto"> 在这台设备上记住</label>
-      <button type="submit">查看</button>
-      <div id="err"></div>
+      <input id="pw" type="password" autocomplete="current-password" aria-label="访问密钥" placeholder="访问密钥" required>
+      <label><input id="rem" type="checkbox" style="width:auto"> 在这台设备上记住</label>
+      <button type="submit">解锁</button>
+      <div id="err" role="status"></div>
     </form>
-  </div>
+  </dialog>
 
   <div id="app">
     <div class="row" style="align-items:flex-end">
@@ -115,7 +167,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <div class="sub" id="meta"></div>
         <div class="status" id="refresh-status" role="status"></div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:nowrap;justify-content:flex-end;flex-shrink:0;margin-left:auto"><label class="tag" style="display:flex;gap:6px;align-items:center;background:transparent;white-space:nowrap">策略<select id="stratsel" style="font:inherit;color:inherit;background:transparent;border:1px solid var(--grid,#ccc);border-radius:6px;padding:2px 6px"><option value="KEEL">KEEL</option><option value="TIDE2">TIDE</option></select></label><button id="lock" class="tag" style="cursor:pointer;background:transparent">退出</button></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:nowrap;justify-content:flex-end;flex-shrink:0;margin-left:auto"><label class="tag" style="display:flex;gap:6px;align-items:center;background:transparent;white-space:nowrap">策略<select id="stratsel" style="font:inherit;color:inherit;background:transparent;border:1px solid var(--grid,#ccc);border-radius:6px;padding:2px 6px"><option value="KEEL">KEEL</option><option value="TIDE2">TIDE</option></select></label><button id="lock" class="tag" style="cursor:pointer;background:transparent">退出到公开页</button></div>
     </div>
 
     <div class="tiles" id="tiles"></div>
@@ -596,6 +648,13 @@ function store(get, v) { try { if (get) return localStorage.getItem(KEY); if (v 
 
 // ---- local copy of the last download (encrypted envelopes, only when "remember" is on) for an instant start
 function cacheEnv(key, env) { try { if (store(true)) localStorage.setItem(key, JSON.stringify(env)); } catch (e) {} }
+function showAdmin() {
+  const gate = $('#gate');
+  if (gate.open) gate.close();
+  $('#pw').value = '';
+  $('#public-view').hidden = true;
+  $('#app').style.display = 'block';
+}
 async function openFromCache(pw) {
   try {
     const d = JSON.parse(localStorage.getItem('v6_cache_data') || 'null'); if (!d) return false;
@@ -604,7 +663,7 @@ async function openFromCache(pw) {
       else if (feed.hist) { const he = JSON.parse(localStorage.getItem('v6_cache_hist') || 'null'), hx = he && await openEnvelope(he, pw);
         if (hx && hx.feed === 'v6_live_hist' && hx.cutoff >= feed.hist.cutoff) { HIST = hx; mergeHist(feed, hx); } else feed = null; } } } catch (e) { feed = null; }
     DATA = data; ENC = d; if (feed) { FEED = feed; FEED_SOURCE = '本地缓存'; }
-    sessionPassword = pw; $('#gate').style.display = 'none'; $('#app').style.display = 'block';
+    sessionPassword = pw; showAdmin();
     applyFeed(); render();
     const age = feed ? fmtAge(ageS(feed.generated_at_utc)) : '—';
     $('#refresh-status').classList.add('warn');
@@ -621,7 +680,7 @@ async function unlock(pw, remember) {
     $('#err').textContent = '密钥不对，或者数据暂时取不到。'; store(false, null); return; }
   if (remember) { store(false, pw); cacheEnv('v6_cache_data', ENC); } else { try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); localStorage.removeItem('v6_cache_hist'); } catch (e) {} }
   sessionPassword = pw;
-  $('#gate').style.display = 'none'; $('#app').style.display = 'block';
+  showAdmin();
   try { applyFeed(); render(); } catch (e) { console.error(e); }      // daily data first
   try { await feedP; applyFeed(); } catch (e) { /* feed is optional */ }
   render();
@@ -629,7 +688,19 @@ async function unlock(pw, remember) {
     (FEED?.__hist_missing ? ' 历史曲线暂时取不到，图上只显示最近部分（下次刷新再取）。' : '');
   clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000);
 }
-$('#f').addEventListener('submit', e => { e.preventDefault(); unlock($('#pw').value.trim(), $('#rem').checked); });
+$('#public-admin').addEventListener('click', () => {
+  $('#err').textContent = '';
+  $('#gate').showModal();
+  $('#pw').focus();
+});
+$('#gate-close').addEventListener('click', () => $('#gate').close());
+$('#f').addEventListener('submit', async e => {
+  e.preventDefault();
+  const button = e.currentTarget.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try { await unlock($('#pw').value.trim(), $('#rem').checked); }
+  finally { button.disabled = false; }
+});
 $('#lock').addEventListener('click', () => { clearInterval(refreshTimer); sessionPassword = null; store(false, null); try { localStorage.removeItem(DK_STORE); localStorage.removeItem('v6_cache_data'); localStorage.removeItem('v6_cache_feed'); localStorage.removeItem('v6_cache_hist'); } catch (e) {} location.reload(); });
 const saved = store(true); if (saved) unlock(saved, true);
 
@@ -1910,8 +1981,8 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 37;                                   // raise with every page change (see patch_page21.py)
-const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
+const PAGE_VERSION = 38;                                   // raise with every page change (see patch_page21.py)
+const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
   if (SW_NO && 'serviceWorker' in navigator && 'caches' in window) {  // escape hatch: drop the worker and its cache in this browser
@@ -1968,5 +2039,6 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
+<script src="public-nav.js?v=38" defer></script>
 </body>
 </html>

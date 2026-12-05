@@ -5,7 +5,7 @@
 // are never touched by this worker.
 // Escape hatches: open the page with ?nosw (this browser drops the worker and its cache); or publish sw_kill.js as sw.js
 // (every browser drops it on its next visit).
-const SHELL = 'shell-v1';
+const SHELL = 'shell-v2';
 const PAGE = new URL('./', self.location).href;
 const bare = u => u.split(/[?#]/)[0];
 
