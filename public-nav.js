@@ -2,29 +2,37 @@
   const view = document.querySelector('#public-view');
   const interval = { '4h': 14400, '1d': 86400 };
   const panels = {
-    live: { file: 'public_live_nav.json', color: '--long', series: null, chart: null },
-    backtest: { file: 'public_backtest_nav.json', color: '--nav', series: null, chart: null }
+    live: { file: 'public_live_nav.json', color: '--long' },
+    backtest: { file: 'public_backtest_nav.json', color: '--nav' },
+    paper: { file: 'public_paper_nav.json', color: '--nav' }
   };
   let strategy = 'KEEL';
   let period = '4h';
   let backtestScale = 'logarithmic';
+  let history = 'backtest';
 
   const field = (name, key) => document.getElementById('public-' + name + '-' + key);
   const day = seconds => new Date(seconds * 1000).toISOString().slice(0, 10);
   const clock = seconds => new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  const percent = value => (value * 100).toFixed(2) + '%';
 
   function draw(name) {
     if (view.hidden) return;
     const panel = panels[name];
+    panel.chart?.destroy();
+    panel.ddChart?.destroy();
+    panel.chart = panel.ddChart = null;
+    if (name !== 'live' && name !== history) return;
+
+    const close = interval[period];
+    const points = (panel.series?.[strategy] || [])
+      .filter(([stamp], index) => (name === 'live' && index === 0) || stamp % close === 0);
+    const latest = points.at(-1);
     const canvas = field(name, 'plot');
     const state = field(name, 'state');
-    const close = interval[period];
-    const points = (panel.series?.[strategy] || []).filter(([stamp]) => stamp % close === 0);
-    const latest = points.at(-1);
-    panel.chart?.destroy();
-    panel.chart = null;
     canvas.hidden = !latest || !window.Chart;
     state.hidden = !canvas.hidden;
+    field(name, 'dd').hidden = canvas.hidden;
     field(name, 'value').textContent = latest ? latest[1].toFixed(4) : '';
     field(name, 'date').textContent = latest
       ? day(points[0][0]) + ' 至 ' + (period === '4h' ? clock(latest[0]) : day(latest[0]))
@@ -35,11 +43,28 @@
     }
 
     const data = points.map(([x, y]) => ({ x: x * 1000, y }));
-    panel.chart = new Chart(canvas, {
+    let peak = 0;
+    let maxDrawdown = 0;
+    const drawdowns = data.map(({ x, y }) => {
+      peak = Math.max(peak, y);
+      const dd = y / peak - 1;
+      maxDrawdown = Math.min(maxDrawdown, dd);
+      return { x, y: dd };
+    });
+    field(name, 'max-dd').textContent = '最大回撤 ' + percent(maxDrawdown);
+    panel.chart = makeChart(canvas, data, name, false);
+    panel.ddChart = makeChart(field(name, 'dd-plot'), drawdowns, name, true);
+  }
+
+  function makeChart(canvas, data, name, drawdown) {
+    const color = css(drawdown ? '--dd' : panels[name].color);
+    const yType = !drawdown && name === 'backtest' ? backtestScale : 'linear';
+    return new Chart(canvas, {
       type: 'line',
       data: { datasets: [{
-        label: strategy, data, borderColor: css(panel.color), borderWidth: 2,
-        pointRadius: data.length === 1 ? 3 : 0, pointHoverRadius: 4, spanGaps: close * 1100
+        label: strategy, data, borderColor: color, borderWidth: drawdown ? 1.7 : 2,
+        backgroundColor: drawdown ? 'rgba(202, 71, 77, .13)' : undefined, fill: drawdown ? 'origin' : false,
+        pointRadius: data.length === 1 ? 3 : 0, pointHoverRadius: 4, spanGaps: interval[period] * 1100
       }] },
       options: {
         animation: false, maintainAspectRatio: false, parsing: false, normalized: true,
@@ -49,16 +74,18 @@
             type: 'linear', grid: { display: false },
             min: data.length > 1 ? data[0].x : undefined, max: data.length > 1 ? data.at(-1).x : undefined,
             ticks: { maxTicksLimit: 5, maxRotation: 0, color: css('--text-2'),
-              callback: value => day(value / 1000).slice(name === 'live' ? 5 : 0) }
+              callback: value => day(value / 1000).slice(name === 'backtest' ? 0 : 5) }
           },
-          y: { type: name === 'backtest' ? backtestScale : 'linear',
-            grid: { color: css('--grid') }, ticks: { maxTicksLimit: 6, color: css('--text-2') } }
+          y: { type: yType, max: drawdown ? 0 : undefined, suggestedMin: drawdown ? -.001 : undefined,
+            afterFit: scale => { scale.width = Math.max(63, scale.width); },
+            grid: { color: css('--grid') }, ticks: { maxTicksLimit: drawdown ? 4 : 6, color: css('--text-2'),
+              ...(drawdown ? { callback: percent } : {}) } }
         },
         plugins: {
           legend: { display: false },
           tooltip: { callbacks: {
             title: items => period === '4h' ? clock(items[0].parsed.x / 1000) + ' UTC' : day(items[0].parsed.x / 1000) + ' UTC',
-            label: item => '净值 ' + item.parsed.y.toFixed(4)
+            label: item => drawdown ? '回撤 ' + percent(item.parsed.y) : '净值 ' + item.parsed.y.toFixed(4)
           } }
         }
       }
@@ -89,6 +116,11 @@
   for (const [group, setValue, names] of [
     ['public-strategy', value => { strategy = value; }, Object.keys(panels)],
     ['public-period', value => { period = value; }, Object.keys(panels)],
+    ['public-history', value => {
+      history = value;
+      field('backtest', 'panel').hidden = history !== 'backtest';
+      field('paper', 'panel').hidden = history !== 'paper';
+    }, ['backtest', 'paper']],
     ['public-scale', value => { backtestScale = value; }, ['backtest']]
   ]) {
     const controls = document.querySelectorAll('#' + group + ' button');

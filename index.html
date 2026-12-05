@@ -92,17 +92,21 @@ th { color: var(--text-2); font-weight: 500; font-size: 12px; }
 .public-button, .public-toggle button, #gate-close { font:inherit; font-size:13px; color:var(--text); cursor:pointer; background:transparent; border:0; border-radius:6px; padding:7px 10px; }
 .public-button { border:1px solid var(--border); background:var(--surface); white-space:nowrap; }
 .public-toggle button[aria-pressed="true"] { color:var(--text); background:var(--grid); font-weight:650; }
-.public-grid { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:14px; }
+.wrap:has(#public-view:not([hidden])) { max-width:1240px; }
+.public-grid { display:grid; grid-template-columns:minmax(0, 1fr); }
 .public-chart-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; column-gap:8px; }
 .public-chart-head h2 { font-size:15px; margin:0; }
 .public-chart-tools { display:flex; align-items:center; gap:8px; }
 .public-chart-tools .public-toggle button { padding:4px 7px; }
 .public-value { font-size:22px; font-weight:650; font-variant-numeric:tabular-nums; }
-.public-plot { position:relative; height:clamp(235px, 35vw, 345px); margin-top:12px; }
+.public-plot { position:relative; height:clamp(270px, 42vw, 440px); margin-top:12px; }
 .public-plot p { margin:0; display:grid; height:100%; place-items:center; color:var(--muted); }
 .public-plot p[hidden] { display:none; }
 .public-date { min-height:1.4em; }
-@media(max-width:720px) { .public-grid { grid-template-columns:minmax(0, 1fr); gap:0; } }
+.public-dd { position:relative; height:clamp(145px, 19vw, 210px); margin-top:8px; }
+.public-dd-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-top:18px; }
+.public-dd-head h3 { font-size:13px; margin:0; }
+.public-history-controls { margin-bottom:16px; }
 #gate { width:min(380px, calc(100% - 32px)); max-width:none; margin:auto; color:var(--text); }
 #gate::backdrop { background:rgb(0 0 0 / .45); }
 #gate-close { position:absolute; top:10px; right:10px; }
@@ -122,7 +126,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     <header class="public-head">
       <div>
         <h1>策略净值</h1>
-        <div class="sub">币安账号 TIDELINE Capital · 实盘延迟至少 24 小时</div>
+        <div class="sub">币安账号 TIDELINE Capital · 实盘与纸面延迟至少 24 小时</div>
       </div>
       <button type="button" id="public-admin" class="public-button" aria-haspopup="dialog">管理员登录</button>
     </header>
@@ -139,25 +143,50 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     <div class="public-grid">
       <section class="card" aria-labelledby="public-live-title">
         <div class="public-chart-head"><h2 id="public-live-title">实盘以来净值</h2><span class="public-value" id="public-live-value"></span></div>
+        <div class="note">账户份额净值，已剔除出入金影响</div>
         <div class="public-plot"><canvas id="public-live-plot" role="img" aria-label="实盘净值曲线" hidden></canvas><p id="public-live-state" role="status">加载净值…</p></div>
         <div class="note public-date" id="public-live-date"></div>
+        <div id="public-live-dd" hidden>
+          <div class="public-dd-head"><h3>实盘回撤</h3><span class="note" id="public-live-max-dd"></span></div>
+          <div class="public-dd"><canvas id="public-live-dd-plot" role="img" aria-label="实盘回撤曲线"></canvas></div>
+        </div>
       </section>
-      <section class="card" aria-labelledby="public-backtest-title">
-        <div class="public-chart-head">
-          <h2 id="public-backtest-title">样本外回测净值</h2>
-          <div class="public-chart-tools">
-            <div id="public-scale" class="public-toggle" role="group" aria-label="回测纵轴">
-              <button type="button" data-value="logarithmic" aria-pressed="true">对数</button>
-              <button type="button" data-value="linear" aria-pressed="false">线性</button>
+      <section class="card" aria-label="历史净值">
+        <div id="public-history" class="public-toggle public-history-controls" role="group" aria-label="净值历史">
+          <button type="button" data-value="backtest" aria-controls="public-backtest-panel" aria-pressed="true">样本外回测</button>
+          <button type="button" data-value="paper" aria-controls="public-paper-panel" aria-pressed="false">纸面以来</button>
+        </div>
+        <div id="public-backtest-panel">
+          <div class="public-chart-head">
+            <h2 id="public-backtest-title">样本外回测净值</h2>
+            <div class="public-chart-tools">
+              <div id="public-scale" class="public-toggle" role="group" aria-label="回测纵轴">
+                <button type="button" data-value="logarithmic" aria-pressed="true">对数</button>
+                <button type="button" data-value="linear" aria-pressed="false">线性</button>
+              </div>
+              <span class="public-value" id="public-backtest-value"></span>
             </div>
-            <span class="public-value" id="public-backtest-value"></span>
+          </div>
+          <div class="public-plot"><canvas id="public-backtest-plot" role="img" aria-label="回测净值曲线" hidden></canvas><p id="public-backtest-state" role="status">加载净值…</p></div>
+          <div class="note public-date" id="public-backtest-date"></div>
+          <div id="public-backtest-dd" hidden>
+            <div class="public-dd-head"><h3>样本外回撤</h3><span class="note" id="public-backtest-max-dd"></span></div>
+            <div class="public-dd"><canvas id="public-backtest-dd-plot" role="img" aria-label="样本外回测回撤曲线"></canvas></div>
           </div>
         </div>
-        <div class="public-plot"><canvas id="public-backtest-plot" role="img" aria-label="回测净值曲线" hidden></canvas><p id="public-backtest-state" role="status">加载净值…</p></div>
-        <div class="note public-date" id="public-backtest-date"></div>
+        <div id="public-paper-panel" hidden>
+          <div class="public-chart-head"><h2 id="public-paper-title">纸面以来净值</h2><span class="public-value" id="public-paper-value"></span></div>
+          <div class="note">纸面模型日结净值，盘中点为估算</div>
+          <div class="public-plot"><canvas id="public-paper-plot" role="img" aria-label="纸面净值曲线" hidden></canvas><p id="public-paper-state" role="status">加载净值…</p></div>
+          <div class="note public-date" id="public-paper-date"></div>
+          <div id="public-paper-dd" hidden>
+            <div class="public-dd-head"><h3>纸面回撤</h3><span class="note" id="public-paper-max-dd"></span></div>
+            <div class="public-dd"><canvas id="public-paper-dd-plot" role="img" aria-label="纸面回撤曲线"></canvas></div>
+          </div>
+        </div>
       </section>
     </div>
-    <div class="note">各曲线以各自的起始净值为 1。实盘已剔除出入金影响。时间为 UTC 区间结束时点。回测使用截至 2026-10-22 的冻结数据。</div>
+    <div class="note">各曲线起始净值为 1。图表使用 UTC，回撤按当前粒度与历史高点计算。回测使用截至 2026-10-22 的冻结数据。</div>
   </main>
 
   <dialog id="gate" class="card" aria-labelledby="gate-title">
@@ -1992,7 +2021,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 39;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 40;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
@@ -2050,6 +2079,6 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
-<script src="public-nav.js?v=39" defer></script>
+<script src="public-nav.js?v=40" defer></script>
 </body>
 </html>
