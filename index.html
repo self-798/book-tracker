@@ -868,7 +868,9 @@ function sample(a, step) {
   return out;
 }
 // Strategy iterations (user 2026-11-14: "实盘标记一下策略迭代点"): a dashed vertical line on the model / tracking / live charts.
-const ITERS = () => FEED?.sizing?.iterations || DATA?.iterations || [];
+const ITERS = () => (FEED?.sizing?.iterations || DATA?.iterations || []).map(i => ({
+  ...i, label: i.label?.replace(/\s*\+ H1e（[^）]*）/gi, '')
+}));
 const KEELF = () => DATA?.positions?.keel || null;           // today's KEEL factors: s, book_mult, TR-1 leg multipliers
 const iterLine = { id: 'iterLine', afterDatasetsDraw(c, _a, o) {
   if (!o || !o.at || !o.at.length || !c.scales.x || !c.scales.y) return;
@@ -947,7 +949,7 @@ function drawTrack() {
   const nMin = P.filter(x => x[2] === 'm').length;
   const stepTxt = { 0: '原始点', 300: '每 5 分钟取末值', 3600: '每 1 小时取末值', 14400: '每 4 小时取末值', 86400: '每交易日（北京 08:00）取末值' }[TRACK.step] || '';
   const bfTxt = Number.isFinite(bfUntil) ? `${utcLabel(bfUntil)} 之前为 5 分钟回补估算：日初持仓 × 5 分钟收盘价，日内残差线性摊到当日，使每日收盘严格等于记录的纸面日收益；未重放 FADE、T3/T4 突破与 4H CTA 的日内变化。之后为盘中模型逐分钟重放。` : '';
-  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为北京时间，横轴按真实时间等距。盘中点是模型估算，不是账户成交。账户线在执行器接入后出现，起点对齐到当时的纸面值；实盘线的每段盈亏除以当时的下单基数（已剔除出入金），这样才能和纸面收益率比较。`;
+  $('#tracknote').textContent = `采样：${stepTxt}，显示 ${P.length} 个点。以纸面开始前一日（${DATA.paper_start} 之前）为 1。${bfTxt}本区间盘中点 ${nMin} 个；7 天以前按 5 分钟保存，比 5 分钟更细的采样只对近 7 天有效。时间为北京时间，横轴按真实时间等距。蓝线显示模型收益率。实盘线按配置下单基数折算、剔除出入金，起点对齐到当时的模型值。同名义盈亏见「实盘对纸面」。`;
 }
 function drawFills() {
   const table = $('#runtime-fills'); table.replaceChildren();
@@ -1280,7 +1282,7 @@ const pp = (x, d = 1) => x == null || !Number.isFinite(+x) ? '—' : (x * 100).t
 const uu = (v, d = 2) => v == null || !Number.isFinite(+v) ? '—' : (v >= 0 ? '+' : '') + (+v).toFixed(d) + 'U';
 const esc = x => String(x ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function drawStatus() {
-  const S = FEED?.status, R = FEED?.risk, A = FEED?.alerts || [];
+  const S = FEED?.status, R = FEED?.risk, A = siteAlerts();
   $('#status-card').hidden = !S; if (!S) return;
   const L = [];
   // heartbeat lag measured at feed generation (the feed's own age has its own light)
@@ -1301,7 +1303,7 @@ function drawStatus() {
     `单位净值相对历史高点（出入金不影响）；${(Z.dd_stop * 100).toFixed(0)}% 硬止损：触发即全部平仓并暂停，人工复核后恢复；70% 处黄灯${Z.dd_tier?.enabled ? `；回撤 ${(Z.dd_tier.trigger * 100).toFixed(0)}% 降到 ${Z.dd_tier.k_low} 倍` : ''}`]);
   if (Z.keel_enabled || KL) L.push(['KEEL', !KL ? 'n' : KL.status === 'ok' ? 'g' : 'y', !KL ? '—' : KL.status === 'ok' ? `降仓系数 ${(+KL.s).toFixed(3)}` : '退回 v6',
     !KL ? '目标未带 KEEL 字段' : `${KL.version || 'KEEL'}：整体倍数 ${(+KL.book_mult).toFixed(4)}（= 1.1268 × 降仓系数）；状态 ${KL.status}`]);
-  const VC = RK.vol_cap, H1 = RK.h1e;
+  const VC = RK.vol_cap;
   if (VC && VC.mode && VC.mode !== 'off') {
     const vcScope = VC.scope === 'both' ? 'KEEL + TIDE 双腿同缩' : '仅 KEEL';
     const vcEff = RK.k_effective != null && RK.order_base_effective != null
@@ -1311,20 +1313,6 @@ function drawStatus() {
       `${VC.mode === 'on' ? '运行中' : '影子'}（${vcScope}）：7d 波动率 ${VC.rv != null ? (+VC.rv * 100).toFixed(1) + '%' : '—'} / 封顶 ${((VC.cap ?? 0.5) * 100).toFixed(0)}%` +
       `${VC.raw_mult != null && VC.mult != null ? `，原始 ${(+VC.raw_mult).toFixed(3)} → 系数 ${(+VC.mult).toFixed(3)}` : ''}${vcEff}` +
       `${VC.clock_4h_utc ? `（4H 整点 ${bj(VC.clock_4h_utc).slice(5)}）` : ''}`]);
-  }
-  if (H1 && H1.mode && H1.mode !== 'off') {
-    const hEntries = Object.entries(H1.symbols || {});
-    const hLocked = hEntries.filter(([, x]) => x && x.locked);
-    const hArmed = hEntries.filter(([, x]) => x && x.status === 'armed');
-    const hSymText = hEntries.map(([s, x]) => `${s.replace('USDC', '')} ${x.lev_net != null ? (x.lev_net >= 0 ? '+' : '') + (+x.lev_net).toFixed(2) + 'x' : '—'}` +
-      `${x.r48 != null ? ` / 48h ${(x.r48 >= 0 ? '+' : '') + (+x.r48 * 100).toFixed(1)}%` : ''}` +
-      `${x.r4 != null ? ` / 4h ${(x.r4 >= 0 ? '+' : '') + (+x.r4 * 100).toFixed(1)}%` : ''}` +
-      `${x.locked && x.active_until_utc ? `（平仓锁至 ${bj(x.active_until_utc).slice(5)}）` : x.status === 'armed' ? '（待命）' : ''}`).join('；');
-    L.push(['H1e 拐头避险', H1.active ? 'y' : H1.mode === 'shadow' ? 'n' : 'g',
-      hLocked.length ? `${H1.active ? '平仓锁仓 ' : '影子触发 '}${hLocked.map(([s]) => s.replace('USDC', '')).join('/')}` :
-        hArmed.length ? `待命 (${hArmed.map(([s]) => s.replace('USDC', '')).join('/')})` : '正常监控',
-      `${H1.mode === 'on' ? '运行中' : '影子'}：共享净杠杆 > 0.6x 且 48h 顺向涨跌 > 8% 且最新 4H 反向拐头 → 同步平仓 KEEL+TIDE 锁定 24h` +
-      `${hSymText ? '。各币：' + hSymText : ''}`]);
   }
   if (Z.band10_paused_until || Z.sizing_mode) L.push(['本金跟随（BAND10）', Z.band10_paused_until && Date.parse(Z.band10_paused_until) > Date.now() ? 'y' : Z.sizing_mode === 'band10' ? 'g' : 'n',
     Z.band10_paused_until && Date.parse(Z.band10_paused_until) > Date.now() ? `暂停至 ${bj(Z.band10_paused_until)}` : Z.sizing_mode === 'band10' ? '运行中' : '关闭',
@@ -1349,8 +1337,10 @@ function drawStatus() {
 }
 const fundTxt = () => { const p = FEED?.live_curve?.points, n = p?.length ? p[p.length - 1][5] : null; return n == null ? '' : `单位净值 ${n.toFixed(4)}（${pct(n - 1, 2)}）`; };
 const SZ = () => FEED?.sizing || { capital: 300, base: 1500, cap_symbol: 600, cap_total: 1200, daily_stop: 30 };
+const siteAlerts = () => (FEED?.alerts || []).filter(a => a.source !== 'h1e');
 function drawTimeline() {
-  const T = FEED?.timeline; $('#timeline-card').hidden = !T; $('#decisions-card').hidden = !T; if (!T) return;
+  const T = FEED?.timeline?.filter(e => e.kind !== 'risk_h1e');
+  $('#timeline-card').hidden = !T; $('#decisions-card').hidden = !T; if (!T) return;
   const st = { done: ['g', '已下单'], pending: ['', '待执行'], no_trade: ['', '无需下单'], before_live: ['', '上线前'] };
   const html = '<tr><th>时间（北京）</th><th>事件</th><th>状态</th><th>成交</th><th>说明</th></tr>' + T.map(e => `<tr><td>${bj(e.t).slice(5)}</td><td>${esc(e.label)}</td><td><span class="badge ${(st[e.state] || ['', e.state])[0]}">${(st[e.state] || ['', e.state])[1]}</span></td><td>${(e.fills || []).map(f => `${f.symbol.replace('USDC', '')} ${f.side === 'BUY' ? '买' : '卖'} ${f.qty}@${f.price}`).join('，') || '—'}</td><td style="min-width:220px;white-space:normal">${esc(e.note || '')}</td></tr>`).join('');
   $('#timeline').innerHTML = html; $('#decisions').innerHTML = html;
@@ -1367,30 +1357,18 @@ function drawRisk() {
   const hardStop = DD?.margin?.mode === 'live' ? [['共享硬锁', DD.latched ? '已锁定' : pp(DD.stop, 0),
     DD.latched ? (lockReason[DD.latched_source] || '回撤达到阈值') : '任一达到阈值后触发']] : [];
   const capTot = R.cap_total ?? SZ().cap_total, capSym = R.cap_symbol ?? SZ().cap_symbol;
-  const VC = R.vol_cap, H1 = R.h1e;
+  const VC = R.vol_cap;
   const vcTile = VC && VC.mode && VC.mode !== 'off' ? [[
     'V50 波动封顶',
     VC.status === 'ok' && VC.mult != null ? `降仓系数 ${(+VC.mult).toFixed(3)}` : (VC.status || '预热中'),
     `7d 波动 ${VC.rv != null ? (+VC.rv * 100).toFixed(1) + '%' : '—'} / 封顶 ${((VC.cap ?? 0.5) * 100).toFixed(0)}% · ${VC.scope === 'both' ? 'KEEL+TIDE 双腿' : '仅 KEEL'}${VC.mode === 'shadow' ? '（影子）' : ''}` +
       barc(VC.rv != null && VC.cap ? +VC.rv / (+VC.cap * 2) : 0, 0.5, 0.9)
   ]] : [];
-  const h1Entries = H1 && H1.mode && H1.mode !== 'off' ? Object.entries(H1.symbols || {}) : [];
-  const h1Locked = h1Entries.filter(([, x]) => x && x.locked);
-  const h1Armed = h1Entries.filter(([, x]) => x && x.status === 'armed');
-  const h1Tile = H1 && H1.mode && H1.mode !== 'off' ? [[
-    'H1e 拐头避险',
-    h1Locked.length ? `${H1.active ? '平仓锁仓 ' : '影子触发 '}${h1Locked.map(([s]) => s.replace('USDC', '')).join('/')}` :
-      h1Armed.length ? `待命 (${h1Armed.map(([s]) => s.replace('USDC', '')).join('/')})` : '正常',
-    (h1Locked.length && h1Locked[0][1].active_until_utc ? `锁至 ${bj(h1Locked[0][1].active_until_utc).slice(5)}` :
-      h1Entries.map(([s, x]) => `${s.replace('USDC', '')} ${x.lev_net != null ? (x.lev_net >= 0 ? '+' : '') + (+x.lev_net).toFixed(2) + 'x' : '—'}`).join(' · ') || '监控中') +
-      (H1.mode === 'shadow' ? '（影子）' : '')
-  ]] : [];
   $('#risk-tiles').innerHTML = [
     ...(DD ? [ddTile('KEEL 净值回撤', DD)] : []),
     ...(DD?.margin ? [ddTile('账户保证金回撤', DD.margin, DD.margin.basis_utc ? ` · 起算 ${bj(DD.margin.basis_utc)}` : '')] : []),
     ...hardStop,
     ...vcTile,
-    ...h1Tile,
     ['总敞口', R.gross.toFixed(0) + 'U', `本金 ${R.gross_x_capital.toFixed(2)} 倍 · 上限 ${(+capTot).toFixed(0)}U` + barc(R.cap_total_use, .7, .9)],
     ['净敞口', (R.net >= 0 ? '+' : '') + R.net.toFixed(0) + 'U', `本金 ${R.net_x_capital.toFixed(2)} 倍`],
     ['单币最大', (R.cap_symbol_use * capSym).toFixed(0) + 'U', `上限 ${(+capSym).toFixed(0)}U` + barc(R.cap_symbol_use, .7, .9)],
@@ -1414,8 +1392,8 @@ function drawRisk() {
   $('#risk-jobs').innerHTML = '<tr><th>类型</th><th>合约</th><th>内容</th></tr>' +
     (jobs.map(j => `<tr><td>挂单任务</td><td>${j.symbol}</td><td>${j.side} · 已挂 ${j.age_s} 秒 · 改价 ${j.requotes} 次</td></tr>`).join('') +
      fade.map(([k, f]) => `<tr><td>FADE</td><td>${k}</td><td>持仓 ${f.open} · 止损价 ${f.stop_price ?? '—'} · 止损单 ${f.stop_order ? '已挂' : '无'}${f.triggered_at ? ' · 已触发' : ''}</td></tr>`).join('') || '<tr><td colspan="3">无</td></tr>');
-  const A = FEED?.alerts || [];
-  const src = { watchdog: '看门狗', executor: '执行器', golive: '自动上线', vol_cap: '波动降仓', h1e: '拐头避险', short_stop: '空头止损' };
+  const A = siteAlerts();
+  const src = { watchdog: '看门狗', executor: '执行器', golive: '自动上线', vol_cap: '波动降仓', short_stop: '空头止损' };
   $('#risk-alerts').innerHTML = '<tr><th>状态</th><th>级别</th><th>首次 → 最近（北京）</th><th>次数</th><th>来源</th><th>内容</th></tr>' + (A.map(a => `<tr><td><span class="badge ${a.active ? (a.level === 'error' ? 'r' : 'y') : a.level === 'info' ? '' : 'g'}">${a.active ? '进行中' : a.level === 'info' ? '信息' : '已恢复'}</span></td><td>${a.level === 'error' ? '错误' : a.level === 'warn' ? '提示' : '信息'}</td><td>${bj(a.first).slice(5)}${a.count > 1 ? ' → ' + bj(a.last).slice(11) : ''}</td><td>${a.count}</td><td>${src[a.source] || a.source}</td><td style="min-width:240px;white-space:normal">${esc(a.msg)}${a.reason ? '<div class="note">' + esc(a.reason) + '</div>' : ''}</td></tr>`).join('') || '<tr><td colspan="6">无</td></tr>');
 }
 let T2_RANGE = 'all';
@@ -1762,16 +1740,22 @@ function drawAcct() {
 }
 function drawAttrib() {
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
-  const sc = A.score, keel = A.strategy !== 'TIDE2';
-  $('#attrib-score').textContent = (sc ? `偏差分数（${sc.days} 个完整交易日）：年化跟踪误差 ${pct(sc.te_ann, 2)} · 日均绝对偏差 ${sc.mean_abs_bp.toFixed(1)}bp · 累计偏差 ${uu(sc.cum_gap_u)}` : `偏差分数：样本不足（完整交易日 ${A.full_days}/${A.min_days_for_score}）`) +
+  const keel = A.strategy !== 'TIDE2', sc = keel ? A.risk_paper_score : A.score;
+  const fullDays = keel ? (A.risk_paper_full_days ?? 0) : A.full_days;
+  $('#attrib-score').textContent = (sc ? `偏差分数（${sc.days} 个完整交易日）：年化跟踪误差 ${pct(sc.te_ann, 2)} · 日均绝对偏差 ${sc.mean_abs_bp.toFixed(1)}bp · 累计偏差 ${uu(sc.cum_gap_u)}` : `偏差分数：样本不足（完整交易日 ${fullDays}/${A.min_days_for_score}）`) +
     (A.strategy === 'TIDE2' ? (FEED?.tide2?.display?.attrib_note || '。TIDE：纸面 = 纸面账本（目标发布当分钟 VWAP 成交，扣 1.5bp）；实盘 = 共用账户里分给 TIDE 的成交、手续费和资金费；模型自身 = 按目标数量持有（不成交、无成本）对纸面的差；TIDE 目标不取整，取整差额归 KEEL，故取整恒为 0；执行成本 = 实盘成交价对记账时标记价，扣手续费；窗口从前一天最后一条记录到当天最后一条，天与天首尾相接。标“估算”的日子（11-16 15:12 至 11-18 08:38 UTC）为事后回补，标记价按分钟 K 线估算，残差主要来自这个估算；之后账本逐分钟记录，残差为 0。') : '');
-  if (keel) $('#attrib-score').textContent += '。KEEL：原纸面按配置名义折算，同名义纸面按已发布目标的实际生效名义分段折算。两列共用实盘快照所在分钟；同名义纸面是估算，缩仓交易成本仍体现在实盘。历史缺少目标定仓记录时，同名义纸面留空，目标余差含未拆分的仓位变化。';
+  if (keel) $('#attrib-score').textContent += '。同名义纸面按已发布目标的实际生效名义分段估算，与实盘对齐到同一分钟。缩仓的交易成本计入实盘。偏差分数以当日配置名义为分母。缺少名义记录的日期留空。';
   const c = v => `<td>${uu(v, 3)}</td>`;
-  const riskHead = keel ? '<th>同名义纸面</th><th>实盘减同名义纸面</th>' : '';
-  $('#attrib-tab').innerHTML = '<tr><th>交易日</th><th>窗口（北京）</th><th>纸面</th><th>实盘</th><th>差额</th>' + riskHead +
-    '<th>模型自身</th>' + (keel ? '<th>名义调整</th><th>目标余差</th>' : '<th>取整</th>') +
+  $('#attrib-tab').innerHTML = '<tr><th>交易日</th><th>窗口（北京）</th><th>' + (keel ? '同名义纸面' : '纸面') +
+    '</th><th>实盘</th><th>实盘 − 纸面</th><th>模型自身</th>' + (keel ? '<th>目标余差</th>' : '<th>取整</th>') +
     '<th>时点</th><th>执行成本</th><th>资金费</th><th>残差</th></tr>' +
-    [...A.days].reverse().map(d => `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}${d.estimated ? ' <span class="badge">估算</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(d.paper)}${c(d.live)}<td><b>${uu(d.gap, 3)}</b></td>${keel ? c(d.risk_paper) + c(d.risk_paper_gap) : ''}${c(d.model_vs_ideal)}${keel ? c(d.risk_sizing) : ''}${c(d.target_residual ?? d.rounding)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(d.residual)}</tr>`).join('');
+    [...A.days].reverse().map(d => {
+      const paper = keel ? d.risk_paper : d.paper, gap = keel ? d.risk_paper_gap : d.gap;
+      const model = keel ? d.model_vs_risk_paper : d.model_vs_ideal;
+      const residual = keel ? d.risk_paper_residual : d.residual;
+      const target = keel && gap == null ? null : (d.target_residual ?? d.rounding);
+      return `<tr><td>${d.day}${d.partial ? ' <span class="badge">部分</span>' : ''}${d.estimated ? ' <span class="badge">估算</span>' : ''}</td><td>${bj(d.window[0]).slice(11)}–${bj(d.window[1]).slice(11)}</td>${c(paper)}${c(d.live)}<td><b>${uu(gap, 3)}</b></td>${c(model)}${c(target)}${c(d.timing)}${c(d.exec_cost)}${c(d.funding)}${c(residual)}</tr>`;
+    }).join('');
 }
 function latencyTargetState(current, at = Date.now()) {
   const generated = Date.parse(current.target_generated_at_utc), until = Date.parse(current.target_valid_until_utc);
@@ -1926,7 +1910,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 36;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 37;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v1', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
