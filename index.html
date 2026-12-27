@@ -687,6 +687,7 @@ async function loadPfFeed(pw) {
     if (pf?.feed !== 'pf_live_feed') throw new Error('Invalid PF feed');
     PF_FEED = pf; PF_FEED_ERR = '';
     cacheEnv('v6_cache_pf', env);
+    try { if (typeof drawAcct === 'function' && (FEED || DATA)) drawAcct(); } catch (e) {}
   } catch (e) {
     PF_FEED_ERR = '首尔预测市场实时数据暂时不可用（' + (e?.message || e?.name || '网络错误') + '）';
   }
@@ -1781,14 +1782,20 @@ function drawAcctCharts() {
     scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx, callback: v => v + 'U' }, grid: { color: grid } } } };
   charts.acctbal && charts.acctbal.destroy(); charts.acctpnl && charts.acctpnl.destroy();
   const t2on = S.some(p => p[3] !== 0), p0 = S[0];
+  const pfOn = !!(PF_FEED?.live_curve?.points?.length && window.PFView?.equityAt);
+  const pfMap = pfOn ? S.map(p => window.PFView.equityAt(PF_FEED, p[0])) : null;
+  const pf0 = pfMap ? pfMap[0].pnl : 0;
   charts.acctbal = new Chart($('#acctbal'), { type: 'line', data: { labels, datasets: [
-      { label: '账户权益（合计）', data: S.map(p => p[1]), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
-      ...(t2on ? [{ label: 'KEEL 权益', data: S.map(p => p[2]), borderColor: css('--paper'), borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 }] : [])] },
-    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `${c.dataset.label} ${(+c.raw).toFixed(2)}U` } } } } });
+      { label: pfOn ? '全账户合计（含 PREDICT）' : '账户权益（合计）', data: S.map((p, i) => p[1] + (pfMap ? pfMap[i].eq : 0)), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
+      ...(pfOn ? [{ label: '期货账户（KEEL+TIDE）', data: S.map(p => p[1]), borderColor: css('--text-2'), borderWidth: 1.4, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 }] : []),
+      ...(t2on ? [{ label: 'KEEL 权益', data: S.map(p => p[2]), borderColor: css('--paper'), borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 }] : []),
+      ...(pfOn ? [{ label: 'PREDICT 权益', data: pfMap.map(x => x.active ? x.eq : null), borderColor: '#9b59b6', borderWidth: 1.6, pointRadius: 0, pointHoverRadius: 4 }] : [])] },
+    options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `${c.dataset.label} ${c.raw == null ? '—' : (+c.raw).toFixed(2) + 'U'}` } } } } });
   charts.acctpnl = new Chart($('#acctpnl'), { type: 'line', data: { labels, datasets: [
-      { label: '账户合计', data: S.map(p => p[4] - p0[4]), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
+      { label: pfOn ? '全账户合计' : '账户合计', data: S.map((p, i) => (p[4] - p0[4]) + (pfMap ? pfMap[i].pnl - pf0 : 0)), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
       { label: 'KEEL', data: S.map(p => p[5] - p0[5]), borderColor: css('--paper'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 },
-      { label: 'TIDE', data: S.map(p => p[3] - p0[3]), borderColor: css('--accent'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 }] },
+      { label: 'TIDE', data: S.map(p => p[3] - p0[3]), borderColor: css('--accent'), borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4 },
+      ...(pfOn ? [{ label: 'PREDICT', data: pfMap.map(x => x.pnl - pf0), borderColor: '#9b59b6', borderWidth: 1.6, pointRadius: 0, pointHoverRadius: 4 }] : [])] },
     options: { ...base0, plugins: { ...base0.plugins, tooltip: { callbacks: { label: c => `${c.dataset.label} ${(c.raw >= 0 ? '+' : '') + (+c.raw).toFixed(2)}U` } } } } });
   keepLegend(charts.acctbal, 'acctbal'); keepLegend(charts.acctpnl, 'acctpnl');
   const hrs = (S[S.length - 1][0] - S[0][0]) / 36e5;
@@ -1889,19 +1896,22 @@ function drawAcct() {
     ];
   }
   const P = window.PFView?.accountSummary?.(PF_FEED);
+  const totRow = rows.pop();
   if (P) {
     const pfRisk = (P.halted ? '<span class="badge r">日止损锁定</span>' : `今日亏损 ${Math.max(0, -P.pnl_today_u).toFixed(1)} / ${P.daily_stop_usd.toFixed(0)}U · ${P.mode}`) +
       (P.stale ? ` <span class="badge y">快照 ${fmtAge(P.age_s)}</span>` : '');
     const futEq = AS ? (+(AS.total?.equity_u || 0)) : (+((W.account || W).equity || 0));
     const futDay = AS ? (+(AS.total?.pnl_today_u || 0)) : (+((W.account || W).pnl_today || 0));
     const futSince = AS ? (+(AS.total?.pnl_since_live_u || 0)) : (+((W.account || W).pnl_since_live || 0));
-    const totRow = rows.pop();
     rows.push(['PREDICT', `${P.capital_u.toFixed(0)}U`, `${P.equity_u.toFixed(2)}U`, uu(P.pnl_today_u), uu(P.pnl_since_u),
-      pct(P.ret_pct, 2) + '（独立钱包）', `${P.pos_val_u.toFixed(2)}U<span class="sub">（在途）</span>`, pfRisk]);
+      pct(P.ret_pct, 2) + '（单位净值）', `${P.pos_val_u.toFixed(2)}U<span class="sub">（在途）</span>`, pfRisk]);
     rows.push(['<b>期货账户小计</b>', totRow[1], totRow[2], totRow[3], totRow[4], totRow[5], totRow[6], totRow[7]]);
     rows.push(['<b>全账户合计</b>', `${(+(AS?.keel?.capital_u ?? SZ().capital ?? 0) + P.capital_u).toFixed(0)}U`,
       `<b>${(futEq + P.equity_u).toFixed(2)}U</b>`, `<b>${uu(futDay + P.pnl_today_u)}</b>`,
       `<b>${uu(futSince + P.pnl_since_u)}</b>`, '—', '—', '期货 (KEEL+TIDE) + 预测市场钱包']);
+  } else {
+    rows.push(['PREDICT', '300U', '—', '—', '—', '—', '—', esc(PF_FEED_ERR || '首尔节点数据加载中…')]);
+    rows.push(['<b>期货账户小计</b>', totRow[1], totRow[2], totRow[3], totRow[4], totRow[5], totRow[6], totRow[7]]);
   }
   $('#acct-tab').innerHTML = '<tr><th>策略</th><th>本金</th><th>权益</th><th>今日盈亏</th><th>上线以来盈亏</th><th>收益率</th><th>持仓名义</th><th>风控</th></tr>' +
     rows.map(r => `<tr>${r.map((c, i) => `<td${i === 7 ? ' style="min-width:200px;white-space:normal"' : ''}>${c}</td>`).join('')}</tr>`).join('');
@@ -2082,7 +2092,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 42;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 43;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
@@ -2140,7 +2150,7 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
-<script src="pf-view.js?v=42" defer></script>
-<script src="public-nav.js?v=42" defer></script>
+<script src="pf-view.js?v=43" defer></script>
+<script src="public-nav.js?v=43" defer></script>
 </body>
 </html>

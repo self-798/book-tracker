@@ -1,4 +1,4 @@
-/* PREDICT (M4a_Shrink_BBO_2c_Hold) dedicated view — reuses KEEL/TIDE CSS tokens & components. */
+/* PREDICT (M4a_Shrink_BBO_2c_Hold) dedicated view — exact KEEL/TIDE visual style, real time axis & sliding navStrip. */
 (() => {
   const esc = x => String(x ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -7,26 +7,35 @@
   const fmtPct = (v, d = 2) => (v == null || !Number.isFinite(+v)) ? '—' : ((+v >= 0 ? '+' : '') + (+v).toFixed(d) + '%');
   const fmtC = (v, d = 2) => (v == null || !Number.isFinite(+v)) ? '—' : ((+v >= 0 ? '+' : '') + (+v).toFixed(d) + '¢');
   const fmtAge = s => s == null || !Number.isFinite(s) ? '—' : (s < 120 ? s + ' 秒前' : s < 7200 ? Math.round(s / 60) + ' 分钟前' : Math.round(s / 3600) + ' 小时前');
+  const bjFull = ms => {
+    const t = typeof ms === 'number' ? ms : Date.parse(ms || '');
+    if (!Number.isFinite(t)) return '—';
+    return new Date(t + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  };
   const bjTime = iso => {
-    const t = Date.parse(iso || '');
+    const t = typeof iso === 'number' ? iso : Date.parse(iso || '');
     if (!Number.isFinite(t)) return '—';
-    const d = new Date(t + 8 * 3600 * 1000);
-    return d.toISOString().slice(5, 19).replace('T', ' ');
+    return new Date(t + 8 * 3600 * 1000).toISOString().slice(5, 19).replace('T', ' ');
   };
-  const bjShort = iso => {
-    const t = Date.parse(iso || '');
-    if (!Number.isFinite(t)) return '—';
-    const d = new Date(t + 8 * 3600 * 1000);
-    return d.toISOString().slice(11, 19);
+  const bjTick = (ms, spanMs) => {
+    if (!Number.isFinite(ms)) return '';
+    const s = new Date(ms + 8 * 3600 * 1000).toISOString();
+    if (spanMs <= 36 * 3600 * 1000) return s.slice(11, 16);
+    if (spanMs <= 14 * 864e5) return s.slice(5, 10) + ' ' + s.slice(11, 16);
+    return s.slice(5, 10);
   };
-  const dayLabel = sec => {
-    const d = new Date(sec * 1000 + 8 * 3600 * 1000);
-    return d.toISOString().slice(5, 10);
+  const toLocalBJ = ms => Number.isFinite(ms) ? new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 16) : '';
+  const fromLocalBJ = val => {
+    if (!val) return null;
+    const t = Date.parse(val + ':00+08:00');
+    return Number.isFinite(t) ? t : null;
   };
+  const dayLabel = sec => new Date(sec * 1000 + 8 * 3600 * 1000).toISOString().slice(5, 10);
   const ageS = iso => {
     const t = Date.parse(iso || '');
     return Number.isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 1000)) : null;
   };
+
   const latencyLabels = {
     spot_close_to_recv_ms: '币安现货 1m 收盘→首尔到达',
     pf_book_src_to_recv_ms: 'Predict.fun 盘口源→首尔到达',
@@ -36,7 +45,9 @@
     quote_rtt_ms: '币安 get-quote 报价 RTT',
     order_rtt_ms: '币安 place-order 下单 RTT',
     signal_to_ack_ms: '信号触发→下单确认（总耗时）',
-    total_e2e_from_close_ms: '现货收盘→下单确认（全链路）',
+    venue_settle_ms: '交易所撮合结算耗时',
+    total_e2e_from_close_ms: '现货收盘→下单确认（实测全链路）',
+    total_e2e_est_ms: '现货收盘→下单确认（估算全链路）',
   };
   const reasonLabels = {
     edge_below_min: 'edge 不足 2¢',
@@ -53,12 +64,171 @@
   };
 
   let charts = {};
-  let liveRange = 'all';
+  const LIVEV = { range: 'all', from: null, to: null, pnl: true, dd: true, paper: true };
+  const TRACKV = { range: 'all', from: null, to: null, live: true };
+  try {
+    const o = JSON.parse(localStorage.getItem('pf_live_opts') || '{}');
+    if (typeof o.pnl === 'boolean') LIVEV.pnl = o.pnl;
+    if (typeof o.dd === 'boolean') LIVEV.dd = o.dd;
+    if (typeof o.paper === 'boolean') LIVEV.paper = o.paper;
+  } catch {}
   let activeDetail = null;
+  let lastFeedRef = null;
+  let lastTabRef = null;
+
+  function saveLiveOpts() {
+    try { localStorage.setItem('pf_live_opts', JSON.stringify({ pnl: LIVEV.pnl, dd: LIVEV.dd, paper: LIVEV.paper })); } catch {}
+  }
 
   function destroyCharts() {
     Object.values(charts).forEach(c => { try { c?.destroy?.(); } catch {} });
     charts = {};
+  }
+
+  function pfNavStrip(id, series, wa, wb, onSet) {
+    const c = document.getElementById(id);
+    if (!c || !series.length) return;
+    const box = c.parentElement.getBoundingClientRect();
+    if (!box.width) return;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = box.width * dpr;
+    c.height = box.height * dpr;
+    c.style.width = box.width + 'px';
+    c.style.height = box.height + 'px';
+    const g = c.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const w = box.width, h = box.height;
+    g.clearRect(0, 0, w, h);
+    const t0 = series[0][0], t1 = series[series.length - 1][0];
+    let lo = Infinity, hi = -Infinity;
+    series.forEach(p => { if (Number.isFinite(p[1])) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); } });
+    if (!(hi > lo)) hi = lo + 1e-4;
+    const pad = (hi - lo) * 0.08;
+    lo -= pad; hi += pad;
+    const span = Math.max(1, t1 - t0);
+    const X = t => (t - t0) / span * w;
+    const Y = v => h - 4 - (v - lo) / (hi - lo) * (h - 8);
+    g.strokeStyle = cssVar('--grid') || '#ebe9e4';
+    g.lineWidth = 1;
+    g.strokeRect(0.5, 0.5, w - 1, h - 1);
+    g.strokeStyle = cssVar('--text-2') || '#52514e';
+    g.lineWidth = 1.2;
+    g.beginPath();
+    const st = Math.max(1, Math.floor(series.length / Math.max(1, w * 1.5)));
+    let first = true;
+    for (let i = 0; i < series.length; i += st) {
+      const v = series[i][1];
+      if (!Number.isFinite(v)) continue;
+      const x = X(series[i][0]), y = Y(v);
+      first ? g.moveTo(x, y) : g.lineTo(x, y);
+      first = false;
+    }
+    const last = series[series.length - 1];
+    if (last && Number.isFinite(last[1])) g.lineTo(X(last[0]), Y(last[1]));
+    g.stroke();
+    const a = Math.max(t0, Math.min(t1, wa)), b = Math.max(t0, Math.min(t1, wb));
+    const xa = X(a), xb = X(b);
+    const acc = cssVar('--long') || '#1baf7a';
+    g.fillStyle = acc + '26';
+    g.fillRect(xa, 0, Math.max(2, xb - xa), h);
+    g.fillStyle = acc;
+    g.fillRect(xa - 2, 0, 4, h);
+    g.fillRect(xb - 2, 0, 4, h);
+    c._nav = { t0, t1, xa, xb, a, b, onSet, min: Math.max(600000, span / 100) };
+    if (c._bound) return;
+    c._bound = true;
+    let drag = null, raf = 0;
+    const tAt = e => {
+      const n = c._nav, r = c.getBoundingClientRect();
+      return n.t0 + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * Math.max(1, n.t1 - n.t0);
+    };
+    const hit = e => {
+      const n = c._nav, x = e.clientX - c.getBoundingClientRect().left;
+      return Math.abs(x - n.xa) < 8 ? 'a' : Math.abs(x - n.xb) < 8 ? 'b' : (x > n.xa && x < n.xb) ? 'move' : 'new';
+    };
+    const fire = (a2, b2) => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => { try { c._nav.onSet(a2, b2); } catch (err) { console.error(err); } });
+    };
+    c.addEventListener('pointerdown', e => {
+      const n = c._nav;
+      if (!n) return;
+      drag = { k: hit(e), t: tAt(e), a: n.a, b: n.b };
+      c.setPointerCapture(e.pointerId);
+    });
+    c.addEventListener('pointermove', e => {
+      const n = c._nav;
+      if (!n) return;
+      if (!drag) {
+        const k = hit(e);
+        c.style.cursor = k === 'a' || k === 'b' ? 'ew-resize' : k === 'move' ? 'grab' : 'crosshair';
+        return;
+      }
+      const t = tAt(e);
+      let a2 = drag.a, b2 = drag.b;
+      if (drag.k === 'a') a2 = Math.min(t, drag.b - n.min);
+      else if (drag.k === 'b') b2 = Math.max(t, drag.a + n.min);
+      else if (drag.k === 'move') {
+        const len = drag.b - drag.a;
+        a2 = Math.max(n.t0, Math.min(n.t1 - len, drag.a + (t - drag.t)));
+        b2 = a2 + len;
+        c.style.cursor = 'grabbing';
+      } else {
+        a2 = Math.min(drag.t, t);
+        b2 = Math.max(drag.t, t);
+        if (b2 - a2 < n.min) b2 = Math.min(n.t1, a2 + n.min);
+      }
+      fire(a2, b2);
+    });
+    const end = () => { drag = null; };
+    c.addEventListener('pointerup', end);
+    c.addEventListener('pointercancel', end);
+  }
+
+  function makeTimeChart(canvas, datasets, xMin, xMax, opts = {}) {
+    if (!canvas || !window.Chart) return null;
+    const grid = cssVar('--grid') || '#ebe9e4';
+    const tx = cssVar('--text-2') || '#52514e';
+    const spanMs = Math.max(1, (xMax ?? 1) - (xMin ?? 0));
+    return new Chart(canvas, {
+      type: 'line',
+      data: { datasets },
+      options: {
+        animation: false,
+        maintainAspectRatio: false,
+        parsing: false,
+        normalized: true,
+        interaction: { mode: 'nearest', axis: 'x', intersect: false },
+        plugins: {
+          legend: { display: datasets.length > 1, labels: { color: tx, boxWidth: 12 } },
+          tooltip: {
+            callbacks: {
+              title: items => items.length ? bjFull(items[0].parsed.x) + ' 北京' : '',
+              label: ctx => opts.tooltipFmt ? opts.tooltipFmt(ctx) : `${ctx.dataset.label || ''}: ${(+ctx.parsed.y).toFixed(4)}`,
+            },
+          },
+        },
+        scales: {
+          x: {
+            type: 'linear',
+            min: xMin,
+            max: xMax,
+            grid: { display: false },
+            ticks: {
+              color: tx,
+              maxTicksLimit: 7,
+              maxRotation: 0,
+              callback: v => bjTick(v, spanMs),
+            },
+          },
+          y: {
+            max: opts.yMax,
+            ticks: { color: tx, maxTicksLimit: opts.yTicks || 6, callback: opts.yTick || (v => (+v).toFixed(4)) },
+            grid: { color: grid },
+          },
+        },
+      },
+    });
   }
 
   function makeLineChart(canvas, labels, datasets, opts = {}) {
@@ -96,22 +266,166 @@
     el.innerHTML = `<div class="card"><h2>PREDICT · 预测市场</h2><div class="note">${esc(msg)}</div></div>`;
   }
 
+  function parseLivePts(feed) {
+    const raw = (feed.live_curve?.points || []).filter(p => p && Number.isFinite(Date.parse(p[0])));
+    const isPerTrade = feed.live_curve?.mode === 'per_trade';
+    const cap0 = +(feed.initial_capital_usd || 300);
+    const pts = raw.map(p => {
+      const t = Date.parse(p[0]);
+      if (isPerTrade) {
+        return {
+          t,
+          eq: +p[1],
+          nav: +p[2],
+          pnl: +p[3],
+          tpnl: +(p[4] || 0),
+          outcome: p[5] || '',
+          side: p[6] || '',
+          mstart: p[7],
+          idx: p[8] ?? 0,
+          simNav: p[9] != null ? +p[9] : +p[2],
+          simPnl: p[10] != null ? +p[10] : +p[3],
+          simTpnl: p[11] != null ? +p[11] : +(p[4] || 0),
+        };
+      }
+      return {
+        t, eq: +p[1], nav: +p[4], pnl: +p[5], tpnl: 0, outcome: '', side: '', mstart: null, idx: 0,
+        simNav: +p[4], simPnl: +p[5], simTpnl: 0,
+      };
+    });
+    let pkNav = -Infinity, pkEq = -Infinity;
+    pts.forEach(p => {
+      pkNav = Math.max(pkNav, p.nav);
+      pkEq = Math.max(pkEq, p.eq);
+      p.ddPct = pkNav > 0 ? (p.nav / pkNav - 1) * 100 : 0;
+      p.ddU = p.eq - pkEq;
+      p.ddFixedPct = cap0 > 0 ? (p.eq - pkEq) / cap0 * 100 : 0;
+    });
+    return pts;
+  }
+
+  function buildTrackSeries(feed) {
+    const paperRaw = (feed.model_ref?.paper_m4a_hold_series || []).map(p => ({ t: +p[0] * 1000, nav: +p[1] })).filter(p => Number.isFinite(p.t) && Number.isFinite(p.nav));
+    const livePts = parseLivePts(feed);
+    // Anchor live curve onto the paper curve's level at the first trade time so both are directly comparable visually
+    let liveOnPaper = [];
+    if (livePts.length) {
+      let baseNav = 1.0;
+      if (paperRaw.length) {
+        const t0 = livePts[0].t;
+        let lastBefore = paperRaw[0];
+        for (const p of paperRaw) {
+          if (p.t <= t0) lastBefore = p;
+          else break;
+        }
+        baseNav = lastBefore.nav;
+      }
+      liveOnPaper = livePts.map(p => ({ ...p, trackNav: p.nav * baseNav, baseNav }));
+    }
+    return { paperRaw, liveOnPaper };
+  }
+
+  function drawOverviewTrack(feed) {
+    const canvas = document.getElementById('pf-track-plot');
+    const ddCanvas = document.getElementById('pf-track-dd');
+    if (!canvas) return;
+    const { paperRaw, liveOnPaper } = buildTrackSeries(feed);
+    const allPts = [
+      ...paperRaw.map(p => [p.t, p.nav]),
+      ...liveOnPaper.map(p => [p.t, p.trackNav]),
+    ].sort((a, b) => a[0] - b[0]);
+    if (!allPts.length) return;
+    const first = allPts[0][0], last = allPts[allPts.length - 1][0];
+    const now = Date.now();
+    const preset = TRACKV.range && { '1d': now - 864e5, '1w': now - 7 * 864e5, all: first }[TRACKV.range];
+    const wa = Math.max(first, TRACKV.range ? preset : (TRACKV.from ?? first));
+    const wb = Math.min(last, TRACKV.range ? last : (TRACKV.to ?? last));
+    const xMin = wa, xMax = Math.max(wa + 60000, wb);
+
+    const pWin = paperRaw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
+    const lWin = liveOnPaper.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
+    const datasets = [];
+    if (pWin.length) {
+      datasets.push({
+        label: '真实 L2 纸面 (M4a_Hold · IOC 5U)',
+        data: pWin.map(p => ({ x: p.t, y: p.nav })),
+        borderColor: cssVar('--paper') || '#eb6834',
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+      });
+    }
+    if (TRACKV.live && lWin.length) {
+      datasets.push({
+        label: '实盘（按单结算，锚定第一单起）',
+        data: lWin.map(p => ({ x: p.t, y: p.trackNav })),
+        borderColor: cssVar('--long') || '#1baf7a',
+        backgroundColor: cssVar('--long') || '#1baf7a',
+        borderWidth: 2.2,
+        pointRadius: lWin.length <= 40 ? 3 : 0,
+        pointHoverRadius: 5,
+      });
+    }
+
+    charts.track && charts.track.destroy();
+    charts.trackDd && charts.trackDd.destroy();
+    charts.track = makeTimeChart(canvas, datasets, xMin, xMax, {
+      tooltipFmt: c => {
+        const isLive = c.datasetIndex === 1 || (datasets.length === 1 && datasets[0].label.startsWith('实盘'));
+        if (isLive && lWin[c.dataIndex]) {
+          const p = lWin[c.dataIndex];
+          return `实盘 #${p.idx} ${p.outcome || '起点'} · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
+        }
+        return `纸面净值 ${(+c.parsed.y).toFixed(4)}`;
+      },
+    });
+
+    // Paper drawdown within window
+    let pk = -Infinity;
+    const ddData = paperRaw.filter(p => p.t >= xMin && p.t <= xMax).map(p => {
+      pk = Math.max(pk, p.nav);
+      return { x: p.t, y: pk > 0 ? (p.nav / pk - 1) * 100 : 0 };
+    });
+    charts.trackDd = makeTimeChart(ddCanvas, [{
+      label: '纸面回撤 (%)',
+      data: ddData,
+      borderColor: cssVar('--dd') || '#e34948',
+      backgroundColor: (cssVar('--dd') || '#e34948') + '22',
+      fill: 'origin',
+      borderWidth: 1.5,
+      pointRadius: 0,
+    }], xMin, xMax, { yMax: 0, yTicks: 4, yTick: v => (+v).toFixed(1) + '%', tooltipFmt: c => `回撤 ${(+c.parsed.y).toFixed(2)}%` });
+
+    pfNavStrip('pf-trackstrip', paperRaw.map(p => [p.t, p.nav]), wa, wb, (a2, b2) => {
+      TRACKV.range = null;
+      TRACKV.from = a2;
+      TRACKV.to = b2 >= last - 6e4 ? null : b2;
+      document.querySelectorAll('#pf-trange button').forEach(x => x.classList.remove('on'));
+      drawOverviewTrack(feed);
+    });
+    const meta = document.getElementById('pf-track-meta');
+    if (meta && paperRaw.length) {
+      meta.textContent = `区间：${bjFull(xMin)} → ${bjFull(xMax)}（北京时间）· 纸面最新 ${paperRaw.at(-1).nav.toFixed(4)}` +
+        (liveOnPaper.length ? ` · 实盘 ${liveOnPaper.length - 1} 单（独立单位净值 ${liveOnPaper.at(-1).nav.toFixed(4)}）` : '');
+    }
+  }
+
   function renderOverview(el, feed, errMsg) {
     const st = feed.status || {};
     const cfg = st.config || {};
     const pf = st.portfolio || {};
     const rk = st.risk || {};
-    const eq = st.exec_quality || {};
-    const lat = st.latency || {};
-    const cap0 = +(feed.initial_capital_usd || 300);
     const cs = feed.curve_stats || {};
-    const freeUsdt = +(st.free_usdt || 0);
-    const posVal = +(pf.totalCurrentValue || 0);
-    const equity = freeUsdt + posVal;
+    const w = feed.live_wallet || {};
+    const dev = feed.backtest_deviation || {};
+    const lat = feed.latency_summary || st.latency || {};
+    const cap0 = +(w.initial_capital_usd || feed.initial_capital_usd || 300);
+    const freeUsdt = +(w.wallet_balance ?? st.free_usdt ?? 0);
+    const posVal = +(w.position_value ?? pf.totalCurrentValue ?? 0);
+    const equity = +(w.equity ?? (freeUsdt + posVal));
     const pnlSince = cs.n_settled ? +(cs.pnl_u || 0) : (equity - cap0);
     const nav = cs.n_settled ? +(cs.nav || 1) : (cap0 > 0 ? equity / cap0 : 1);
-    const winTxt = cs.n_settled ? `${cs.n_wins}/${cs.n_settled}（${cs.win_rate_pct}%）` : '暂无已结算';
-    const dayPnl = +(rk.daily_pnl || 0);
+    const dayPnl = +(w.pnl_today ?? rk.daily_pnl ?? 0);
     const dailyStop = +(cfg.daily_stop_usd || 150);
     const hbAge = ageS(st.t || feed.generated_at_utc);
     const m15 = st.markets?.['15m'] || {};
@@ -124,8 +438,12 @@
     const bbo15Age = m15.bbo?.age_ms;
     const bbo5Age = m5.bbo?.age_ms;
     const spotAge = st.last_spot_age_ms;
-    const errs = st.errors || {};
-    const errCount = Object.keys(errs).length;
+    const errCount = Object.keys(st.errors || {}).length;
+    const winTxt = cs.n_settled ? `${cs.n_wins}/${cs.n_settled}（${cs.win_rate_pct}%）` : '暂无已结算';
+
+    const e2eP50 = lat.total_e2e_from_close_ms?.p50 ?? lat.total_e2e_est_ms?.p50;
+    const ackP50 = lat.signal_to_ack_ms?.p50;
+    const gapU = dev.pnl_gap_u;
 
     const lights = [
       ['首尔执行器', hbAge == null ? 'n' : hbAge <= 120 ? 'g' : hbAge <= 300 ? 'y' : 'r',
@@ -144,9 +462,9 @@
         `最近 1m 收盘到达 ${spotAge != null ? (spotAge / 1000).toFixed(1) + 's 前' : '—'}`],
       ['日止损护栏', rk.halted ? 'r' : Math.abs(Math.min(0, dayPnl)) > dailyStop * 0.7 ? 'y' : 'g',
         rk.halted ? '已锁定' : `${fmtU(dayPnl)} / -${dailyStop}U`,
-        `当日开盘权益 ${rk.day_open_equity != null ? (+rk.day_open_equity).toFixed(2) + 'U' : '—'} · 当前 ${rk.last_equity != null ? (+rk.last_equity).toFixed(2) + 'U' : '—'}${rk.halt_reason ? ' · ' + rk.halt_reason : ''}`],
+        `当日开盘权益 ${rk.day_open_equity != null ? (+rk.day_open_equity).toFixed(2) + 'U' : '—'} · 当前 ${rk.last_equity != null ? (+rk.last_equity).toFixed(2) + 'U' : '—'}`],
       ['自动赎回', errCount > 0 ? 'y' : 'g', `${redeems.length} 次记录`,
-        `可用 BNB=${(+st.free_bnb || 0).toFixed(4)}（Predict.fun 0 gas）· 在途持仓 ${pf.activePositionsCount ?? 0} 个`],
+        `可用 BNB=${(+st.free_bnb || 0).toFixed(4)}（0 gas）· 在途持仓 ${pf.activePositionsCount ?? 0} 个`],
     ];
 
     const sVal = lastDec.S ?? lastDec.spot_s;
@@ -156,19 +474,13 @@
     const d5bp = (sVal && k5) ? ((sVal - k5) / k5 * 10000) : null;
     const curMin = Math.floor((Date.now() / 1000 % 900) / 60);
     const inWin = curMin >= 3 && curMin <= 10;
-    const e2eP50 = lat.signal_to_ack_ms?.p50;
-    const dNetMean = eq.mean_diff_net_vs_sim50_c;
-    const dNetBps = (eq.n_filled && fills.length)
-      ? fills.filter(f => f.diff_net_vs_sim50_dec_bps != null).reduce((a, f, _, arr) => a + f.diff_net_vs_sim50_dec_bps / arr.length, 0)
-      : null;
 
-    // Combined timeline (fills + redeems)
     const evs = [
       ...fills.map(f => ({
         t: f.t_utc,
-        kind: '实盘成交',
-        badge: f.status === 'FILLED' ? 'g' : 'y',
-        msg: `${f.side} ${fmtNum(f.real_usdt, 2)}U @ ${fmtNum(f.real_px, 3)}（净 ${fmtNum(f.real_net_cost, 4)} · vs sim50 ${fmtC(f.diff_net_vs_sim50_dec_c, 2)}）· m=${f.m} · ${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}`,
+        kind: f.outcome === 'WIN' ? '结算 WIN' : f.outcome === 'LOSS' ? '结算 LOSS' : '实盘成交',
+        badge: f.outcome === 'LOSS' ? 'r' : 'g',
+        msg: `${f.side} ${fmtNum(f.real_usdt, 2)}U @ ${fmtNum(f.real_px, 3)}（净 ${fmtNum(f.real_net_cost, 4)} · vs sim50 ${fmtC(f.diff_net_vs_sim50_dec_c, 2)}）· ${f.trade_pnl_u != null ? fmtU(f.trade_pnl_u, 2) : '待结算'} · ${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}`,
       })),
       ...redeems.map(r => ({
         t: r.t,
@@ -188,13 +500,34 @@
 
       <div class="card">
         <div class="tiles" style="margin:0">
-          <div class="tile"><div class="k">钱包总权益</div><div class="v">${equity.toFixed(2)}U</div><div class="n">可用 ${freeUsdt.toFixed(2)}U · 在途 ${posVal.toFixed(2)}U</div></div>
-          <div class="tile"><div class="k">已结算净值（按单）</div><div class="v">${nav.toFixed(4)}</div><div class="n">${fmtU(pnlSince)}（${fmtPct((nav - 1) * 100, 2)} · 本金 ${cap0}U）</div></div>
+          <div class="tile"><div class="k">钱包余额 / 总权益</div><div class="v">${equity.toFixed(2)}U</div><div class="n">可用 ${freeUsdt.toFixed(2)}U · 在途 ${posVal.toFixed(2)}U</div></div>
+          <div class="tile"><div class="k">实盘单位净值（第一单起）</div><div class="v">${nav.toFixed(4)}</div><div class="n">${fmtU(pnlSince)}（${fmtPct((nav - 1) * 100, 2)} · 本金 ${cap0.toFixed(0)}U）</div></div>
           <div class="tile"><div class="k">已结算胜率</div><div class="v">${cs.n_settled ? `${cs.win_rate_pct}%` : '—'}</div><div class="n">${esc(winTxt)} · 在途 ${cs.n_open ?? (pf.activePositionsCount ?? 0)} 笔</div></div>
+          <div class="tile"><div class="k">总回测偏差（实盘 − 纸面）</div><div class="v">${gapU != null ? fmtU(gapU, 3) : '—'}</div><div class="n">净成本均差 ${dev.mean_diff_net_c != null ? fmtC(dev.mean_diff_net_c, 2) : '—'} · 拒单 ${dev.n_quote_rejected ?? 0}</div></div>
+          <div class="tile"><div class="k">汇总 ms 延迟（E2E / 下单）</div><div class="v">${e2eP50 != null ? Math.round(e2eP50) + 'ms' : (ackP50 != null ? Math.round(ackP50) + 'ms' : '—')}</div><div class="n">信号→确认 p50 ${ackP50 != null ? Math.round(ackP50) + 'ms' : '—'}（基准 1000ms）</div></div>
           <div class="tile"><div class="k">今日盈亏</div><div class="v">${fmtU(dayPnl)}</div><div class="n">日止损 −${dailyStop}U</div></div>
-          <div class="tile"><div class="k">真实 vs sim50 偏差</div><div class="v">${dNetMean != null ? fmtC(dNetMean, 2) : '—'}</div><div class="n">${dNetBps != null ? (dNetBps >= 0 ? '+' : '') + Math.round(dNetBps) + ' bps（负值=价格改善）' : '等待成交'}</div></div>
-          <div class="tile"><div class="k">信号→确认中位延迟</div><div class="v">${e2eP50 != null ? Math.round(e2eP50) + 'ms' : '—'}</div><div class="n">模型 ${lat.model_compute_ms?.p50 != null ? lat.model_compute_ms.p50.toFixed(1) + 'ms' : '—'} · 报价 ${lat.quote_rtt_ms?.p50 != null ? Math.round(lat.quote_rtt_ms.p50) + 'ms' : '—'}</div></div>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <h2 style="margin:0">跟踪以来（真实 L2 纸面 + 实盘）</h2>
+          <div class="seg" id="pf-trange">
+            <button type="button" data-t="1d" class="${TRACKV.range === '1d' ? 'on' : ''}">1 天</button>
+            <button type="button" data-t="1w" class="${TRACKV.range === '1w' ? 'on' : ''}">1 周</button>
+            <button type="button" data-t="all" class="${TRACKV.range === 'all' ? 'on' : ''}">纸面以来</button>
+          </div>
+        </div>
+        <div class="legend" style="margin-bottom:6px">
+          <span><i style="background:var(--paper)"></i>真实 L2 纸面（M4a_Hold，IOC 5U）</span>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起按单结算衔接）</label>
+        </div>
+        <div class="sub" id="pf-track-meta" style="margin-bottom:6px"></div>
+        <div class="chart"><canvas id="pf-track-plot"></canvas></div>
+        <div class="sub" style="margin:10px 0 4px">纸面回撤</div>
+        <div class="chart small"><canvas id="pf-track-dd"></canvas></div>
+        <div class="sub" style="margin:10px 0 4px">拖动选择区间：拖窗口中间平移，拖两边改起点 / 终点，空白处按住拖一段重新框选</div>
+        <div style="position:relative;height:52px;touch-action:none"><canvas id="pf-trackstrip"></canvas></div>
       </div>
 
       <div class="card">
@@ -210,17 +543,17 @@
           <div><span>M1 先验 / M4a 收缩</span><b>${lastDec.m1_up != null ? (+lastDec.m1_up).toFixed(3) : '—'} / ${lastDec.m4a_up != null ? (+lastDec.m4a_up).toFixed(3) : '—'}</b></div>
           <div><span>edge vs 2¢ 门槛</span><b>${lastDec.edge != null ? fmtC(lastDec.edge * 100, 2) : '—'} · ${lastDec.triggered ? '已触发下单' : esc(reasonLabels[lastDec.reason] || lastDec.reason || (lastDec.edge != null && lastDec.edge < 0.02 ? 'edge 不足 2¢' : '未触发'))}</b></div>
         </div>
-        <div class="note">M4a_Shrink_BBO_2c_Hold · IOC 5U · Cap2¢ · 每场最多 1 笔 · 持有到期（不设 60s 止损）。5m 单边极端盘口（bid≥0.90 / ask≤0.10）自动启用中点回退估值。</div>
       </div>
 
       <div class="card">
-        <h2>最近实盘事件（成交与自动赎回）</h2>
+        <h2>最近实盘事件（成交结算与自动赎回）</h2>
         <div class="scroll"><table>
           <tr><th>时间（北京）</th><th>类型</th><th>详情</th></tr>
           ${evs.length ? evs.map(e => `<tr><td>${bjTime(e.t)}</td><td><span class="badge ${e.badge}">${esc(e.kind)}</span></td><td style="text-align:left;white-space:normal">${esc(e.msg)}</td></tr>`).join('') : '<tr><td colspan="3" style="text-align:center;color:var(--muted)">暂无实盘成交或赎回事件</td></tr>'}
         </table></div>
       </div>
     `;
+
     el.querySelectorAll('#pf-lights button').forEach(btn => {
       btn.onclick = () => {
         activeDetail = +btn.dataset.i;
@@ -228,123 +561,289 @@
         if (d) d.textContent = lights[activeDetail]?.[3] || '';
       };
     });
+    el.querySelectorAll('#pf-trange button').forEach(b => {
+      b.onclick = () => {
+        TRACKV.range = b.dataset.t; TRACKV.from = TRACKV.to = null;
+        el.querySelectorAll('#pf-trange button').forEach(x => x.classList.toggle('on', x === b));
+        drawOverviewTrack(feed);
+      };
+    });
+    const tsl = el.querySelector('#pf-tshow-live');
+    if (tsl) tsl.onchange = e => { TRACKV.live = e.target.checked; drawOverviewTrack(feed); };
+    drawOverviewTrack(feed);
+  }
+
+  function drawLiveChartsOnly(feed) {
+    const pts = parseLivePts(feed);
+    if (!pts.length) return;
+    const cap0 = +(feed.initial_capital_usd || 300);
+    const first = pts[0].t, last = pts[pts.length - 1].t;
+    const now = Date.now();
+    const preset = LIVEV.range && { '1d': now - 864e5, '1w': now - 7 * 864e5, '1m': now - 30 * 864e5, all: first }[LIVEV.range];
+    const wa = Math.max(first, LIVEV.range ? preset : (LIVEV.from ?? first));
+    const wb = Math.min(last, LIVEV.range ? last : (LIVEV.to ?? last));
+    const xMin = wa, xMax = Math.max(wa + 60000, wb);
+
+    const lf = document.getElementById('pf-lfrom'), lt = document.getElementById('pf-lto');
+    if (lf && document.activeElement !== lf) lf.value = toLocalBJ(xMin);
+    if (lt && document.activeElement !== lt) lt.value = toLocalBJ(xMax);
+
+    const P = pts.filter(p => p.t >= xMin && p.t <= xMax);
+    const showP = P.length ? P : [pts[pts.length - 1]];
+    const navDatasets = [
+      {
+        label: '实盘单位净值（按单结算）',
+        data: showP.map(p => ({ x: p.t, y: p.nav })),
+        borderColor: cssVar('--long') || '#1baf7a',
+        backgroundColor: cssVar('--long') || '#1baf7a',
+        borderWidth: 2.2,
+        pointRadius: showP.length <= 60 ? 3.5 : 1.5,
+        pointHoverRadius: 5,
+      },
+    ];
+    if (LIVEV.paper) {
+      navDatasets.push({
+        label: '同窗纸面（50% L2 模拟）',
+        data: showP.map(p => ({ x: p.t, y: p.simNav })),
+        borderColor: cssVar('--paper') || '#eb6834',
+        borderDash: [5, 4],
+        borderWidth: 1.8,
+        pointRadius: showP.length <= 60 ? 2.5 : 0,
+        pointHoverRadius: 4,
+      });
+    }
+    const pnlBox = document.getElementById('pf-livepnl-box');
+    const ddBox = document.getElementById('pf-livedd-box');
+    if (pnlBox) pnlBox.style.display = LIVEV.pnl ? '' : 'none';
+    if (ddBox) ddBox.style.display = LIVEV.dd ? '' : 'none';
+
+    charts.liveNav && charts.liveNav.destroy();
+    charts.livePnl && charts.livePnl.destroy();
+    charts.liveDd && charts.liveDd.destroy();
+    charts.liveNav = makeTimeChart(document.getElementById('pf-livenav'), navDatasets, xMin, xMax, {
+      tooltipFmt: c => {
+        const p = showP[c.dataIndex];
+        if (!p) return '';
+        if (c.datasetIndex === 1) return `纸面(sim50) #${p.idx} ${fmtU(p.simTpnl, 2)} → 净值 ${p.simNav.toFixed(4)}（${fmtU(p.simPnl, 2)}）`;
+        return p.idx === 0
+          ? `第一单起点 · 净值 1.0000（权益 ${p.eq.toFixed(2)}U）`
+          : `实盘 #${p.idx} ${p.side} ${p.outcome} ${fmtU(p.tpnl, 2)} → 净值 ${p.nav.toFixed(4)}（权益 ${p.eq.toFixed(2)}U）`;
+      },
+    });
+    if (LIVEV.pnl) {
+      const pnlDs = [
+        {
+          label: '实盘累计盈亏',
+          data: showP.map(p => ({ x: p.t, y: p.pnl })),
+          borderColor: cssVar('--long') || '#1baf7a',
+          backgroundColor: (cssVar('--long') || '#1baf7a') + '22',
+          fill: 'origin',
+          borderWidth: 1.8,
+          pointRadius: showP.length <= 60 ? 2.5 : 0,
+        },
+      ];
+      if (LIVEV.paper) {
+        pnlDs.push({
+          label: '同窗纸面 (50% L2)',
+          data: showP.map(p => ({ x: p.t, y: p.simPnl })),
+          borderColor: cssVar('--paper') || '#eb6834',
+          borderDash: [5, 4],
+          borderWidth: 1.6,
+          pointRadius: 0,
+        });
+      }
+      charts.livePnl = makeTimeChart(document.getElementById('pf-livepnl'), pnlDs, xMin, xMax, {
+        yTicks: 5,
+        yTick: v => (+v).toFixed(1) + 'U',
+        tooltipFmt: c => `${c.dataset.label}: ${fmtU(c.parsed.y, 3)}`,
+      });
+    }
+    if (LIVEV.dd) {
+      charts.liveDd = makeTimeChart(document.getElementById('pf-livedd'), [{
+        label: '单位净值回撤 (%)',
+        data: showP.map(p => ({ x: p.t, y: p.ddPct })),
+        borderColor: cssVar('--dd') || '#e34948',
+        backgroundColor: (cssVar('--dd') || '#e34948') + '22',
+        fill: 'origin',
+        borderWidth: 1.5,
+        pointRadius: showP.length <= 60 ? 2.5 : 0,
+      }], xMin, xMax, {
+        yMax: 0,
+        yTicks: 4,
+        yTick: v => (+v).toFixed(2) + '%',
+        tooltipFmt: c => {
+          const p = showP[c.dataIndex];
+          return `单位净值回撤 ${(+c.parsed.y).toFixed(3)}%（${fmtU(p?.ddU ?? 0, 2)} · 固定${cap0.toFixed(0)}U口径 ${(p?.ddFixedPct ?? 0).toFixed(2)}%）`;
+        },
+      });
+    }
+    pfNavStrip('pf-livestrip', pts.map(p => [p.t, p.nav]), wa, wb, (a2, b2) => {
+      LIVEV.range = null;
+      LIVEV.from = a2;
+      LIVEV.to = b2 >= last - 6e4 ? null : b2;
+      document.querySelectorAll('#pf-lrange button').forEach(x => x.classList.remove('on'));
+      drawLiveChartsOnly(feed);
+    });
   }
 
   function renderLive(el, feed) {
     const cap0 = +(feed.initial_capital_usd || 300);
-    const isPerTrade = feed.live_curve?.mode === 'per_trade';
-    const ptsAll = (feed.live_curve?.points || []).filter(p => Number.isFinite(Date.parse(p[0])));
-    const nowMs = Date.now();
-    const pts = liveRange === '24h' ? ptsAll.filter((p, i) => i === 0 || Date.parse(p[0]) >= nowMs - 864e5)
-      : liveRange === '7d' ? ptsAll.filter((p, i) => i === 0 || Date.parse(p[0]) >= nowMs - 7 * 864e5)
-      : ptsAll;
     const cs = feed.curve_stats || {};
+    const w = feed.live_wallet || {};
+    const dev = feed.backtest_deviation || {};
+    const lat = feed.latency_summary || feed.status?.latency || {};
     const fills = feed.fills || [];
-    const eq = feed.status?.exec_quality || {};
+    const st = feed.status || {};
+    const pf = st.portfolio || {};
+    const pts = parseLivePts(feed);
+    const lastPt = pts.at(-1);
     const settleBadge = f => {
       if (f.outcome === 'WIN') return `<span class="badge g">WIN ${fmtU(f.trade_pnl_u, 2)}</span>`;
       if (f.outcome === 'LOSS') return `<span class="badge r">LOSS ${fmtU(f.trade_pnl_u, 2)}</span>`;
       if (f.outcome === 'OPEN') return '<span class="badge y">待结算</span>';
       return `<span class="badge">${esc(f.outcome || f.status || '—')}</span>`;
     };
-    const subParts = [
-      `上线 ${bjTime(feed.go_live_utc)}`,
-      cs.n_settled != null ? `已结算 ${cs.n_settled} 笔（${cs.n_wins}胜${cs.n_losses}负${cs.win_rate_pct != null ? ` · 胜率 ${cs.win_rate_pct}%` : ''} · 待结算 ${cs.n_open || 0}）` : null,
-      `净值 ${fmtNum(cs.nav ?? 1, 4)}`,
-      `累计 ${fmtU(cs.pnl_u ?? 0)}`,
-      `固定名义最大回撤 ${fmtU(cs.mdd_fixed_u ?? 0)}（${fmtPct(cs.mdd_fixed_pct ?? 0)}）`,
-    ].filter(Boolean).join(' · ');
+    const wBal = +(w.wallet_balance ?? st.free_usdt ?? 0);
+    const wPos = +(w.position_value ?? pf.totalCurrentValue ?? 0);
+    const wEq = +(w.equity ?? (wBal + wPos));
+    const wUnreal = +(w.unrealized_pnl ?? pf.totalUnrealizedPnl ?? 0);
+    const wReal = +(w.realized_pnl ?? pf.totalRealizedPnl ?? 0);
+    const wCost = +(w.cost_basis ?? pf.totalCostBasis ?? 0);
+    const wToday = +(w.pnl_today ?? st.risk?.daily_pnl ?? 0);
+    const wSince = +(w.pnl_since_live ?? (wEq - cap0));
+    const wObs = w.observed_at_utc || feed.generated_at_utc;
+    const wAgeMin = Math.round((ageS(wObs) || 0) / 60);
+    const positions = w.positions || [];
+
+    const lSpot = lat.spot_close_to_recv_ms;
+    const lBook = lat.pf_book_src_to_recv_ms;
+    const lModel = lat.model_compute_ms;
+    const lQuote = lat.quote_rtt_ms;
+    const lOrder = lat.order_rtt_ms;
+    const lAck = lat.signal_to_ack_ms;
+    const lE2E = lat.total_e2e_from_close_ms || lat.total_e2e_est_ms;
 
     el.innerHTML = `
       <div class="card">
         <div class="row">
-          <div><h2 style="margin:0">实盘净值与盈亏（按单结算更新 · 300U 固定名义本金）</h2><div class="sub">${subParts}</div></div>
+          <h2 style="margin:0">实盘净值与盈亏</h2>
           <div class="seg" id="pf-lrange">
-            <button type="button" data-r="24h" class="${liveRange === '24h' ? 'on' : ''}">24小时</button>
-            <button type="button" data-r="7d" class="${liveRange === '7d' ? 'on' : ''}">7天</button>
-            <button type="button" data-r="all" class="${liveRange === 'all' ? 'on' : ''}">全部</button>
+            <button type="button" data-l="1d" class="${LIVEV.range === '1d' ? 'on' : ''}">1 天</button>
+            <button type="button" data-l="1w" class="${LIVEV.range === '1w' ? 'on' : ''}">1 周</button>
+            <button type="button" data-l="1m" class="${LIVEV.range === '1m' ? 'on' : ''}">1 个月</button>
+            <button type="button" data-l="all" class="${LIVEV.range === 'all' ? 'on' : ''}">上线以来</button>
           </div>
         </div>
-        <div class="chart"><canvas id="pf-live-nav-plot"></canvas></div>
-        <div class="chart small" style="margin-top:12px"><canvas id="pf-live-dd-plot"></canvas></div>
-        <div class="note">每笔订单到期结算后更新一个净值点（消除盘中估值与赎回前跳动），净值 = 1 + 累计已结算盈亏 / ${cap0}U；回撤分母按初始本金 ${cap0}U 计算。</div>
+        <div class="row tctl">
+          <div class="tdates">
+            <label>起 <input type="datetime-local" id="pf-lfrom" step="60"></label>
+            <label>止 <input type="datetime-local" id="pf-lto" step="60"></label>
+            <span class="sub">北京时间</span>
+            <button id="pf-lreset" class="lnk" type="button">重置</button>
+          </div>
+          <div class="tdates">
+            <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-pnl" ${LIVEV.pnl ? 'checked' : ''}> U 盈亏</label>
+            <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-dd" ${LIVEV.dd ? 'checked' : ''}> 回撤</label>
+            <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-paper" ${LIVEV.paper ? 'checked' : ''}> 同窗纸面 (50% L2)</label>
+          </div>
+        </div>
+        <div class="sub">第一单 ${bjFull(cs.first_fill_utc || feed.go_live_utc)} · 已结算 ${cs.n_settled ?? 0} 笔（${cs.n_wins ?? 0}胜${cs.n_losses ?? 0}负${cs.win_rate_pct != null ? ' · 胜率 ' + cs.win_rate_pct + '%' : ''}）· 单位净值 ${fmtNum(cs.nav ?? 1, 4)}（${fmtPct(((cs.nav ?? 1) - 1) * 100, 2)}）· 累计 ${fmtU(cs.pnl_u ?? 0)} · 净值最大回撤 ${fmtPct(cs.mdd_unit_pct ?? 0, 2)}（${fmtU(cs.mdd_fixed_u ?? 0)}）</div>
+        <div class="sub" style="margin:10px 0 4px">单位净值（横轴为时间，从第一单起，每单结算更新一次；基金份额算法，出入金按当时净值申赎）</div>
+        <div class="chart"><canvas id="pf-livenav"></canvas></div>
+        <div id="pf-livepnl-box"><div class="sub" style="margin:10px 0 4px">累计盈亏（U，第一单以来：实盘 vs 同窗 50% L2 纸面）</div>
+        <div class="chart small"><canvas id="pf-livepnl"></canvas></div></div>
+        <div id="pf-livedd-box"><div class="sub" style="margin:10px 0 4px">回撤（单位净值相对第一单以来最高点；提示框内为对应 U 与固定本金回撤）</div>
+        <div class="chart small"><canvas id="pf-livedd"></canvas></div></div>
+        <div class="sub" style="margin:10px 0 4px">拖动选择区间：拖窗口中间平移，拖两边改起点 / 终点，空白处按住拖一段重新框选</div>
+        <div style="position:relative;height:52px;touch-action:none"><canvas id="pf-livestrip"></canvas></div>
+        <div class="note">横轴为真实北京时间。绿线 = 实盘每笔结算后的基金单位净值（${lastPt ? lastPt.eq.toFixed(2) + 'U' : '—'}），橙虚线 = 同起点、同成交信号的 50% L2 模拟纸面净值（${fmtNum(cs.sim_nav ?? 1, 4)}）。</div>
       </div>
 
       <div class="card">
-        <div class="row"><h2 style="margin:0">真实撮合 vs 50% L2 模拟滑点归因（fills_reconcile）</h2>
-        <span class="sub">共 ${eq.n_filled || 0} 笔 · 均值 d_px ${fmtC(eq.mean_diff_px_vs_sim50_c)} · d_net ${fmtC(eq.mean_diff_net_vs_sim50_c)} · 漂移 ${fmtC(eq.mean_book_drift_exec_c)} · 撮合差 ${fmtC(eq.mean_diff_net_vs_sim50_arr_c)}</span></div>
+        <div class="row"><h2 style="margin:0">实盘账户（币安预测市场 BSC 钱包）</h2><span class="sub">更新于 ${bjFull(wObs)}（${wAgeMin} 分钟前）· 首单自 ${bjFull(w.live_since_utc || feed.go_live_utc)} 起</span></div>
+        <div class="tiles" style="margin:0">
+          <div class="tile"><div class="k">钱包余额</div><div class="v">${wBal.toFixed(2)}U</div><div class="n">可用 ${wBal.toFixed(2)}U · BNB ${(+w.free_bnb || 0).toFixed(4)}</div></div>
+          <div class="tile"><div class="k">账户权益</div><div class="v">${wEq.toFixed(2)}U</div><div class="n">在途估值 ${wPos.toFixed(2)}U（成本 ${wCost.toFixed(2)}U）</div></div>
+          <div class="tile"><div class="k">今日盈亏</div><div class="v">${fmtU(wToday)}</div><div class="n">北京 08:00 起</div></div>
+          <div class="tile"><div class="k">上线以来盈亏</div><div class="v">${fmtU(wSince)}</div><div class="n">本金 ${cap0.toFixed(0)}U · 单位净值 ${fmtNum(cs.nav ?? 1, 4)}</div></div>
+          <div class="tile"><div class="k">已实现 / 未实现</div><div class="v">${fmtU(wReal, 2)}</div><div class="n">未实现 ${fmtU(wUnreal, 2)} · 挂单 ${w.open_orders_count ?? 0}</div></div>
+        </div>
+        <h3 style="font-size:14px;margin:18px 0 6px">当前在途持仓（${positions.length}）</h3>
         <div class="scroll"><table>
-          <tr><th>时间（北京）</th><th>场次:m</th><th>方向</th><th>结算 / 盈亏</th><th>ask1</th><th>sim50 价/净</th><th>Quote 净</th><th>真实价/净</th><th>总偏差 ¢ (bps)</th><th>延迟漂移</th><th>撮合差</th><th>耗时</th></tr>
+          <tr><th>开仓时间（北京）</th><th>场次:m</th><th>方向</th><th>投入（U）</th><th>份额</th><th>成交价</th><th>净成本</th></tr>
+          ${positions.length ? positions.map(p => `<tr><td>${bjTime(p.t_utc)}</td><td>${p.market_start}:${p.m}</td><td>${esc(p.side)}</td><td>${fmtNum(p.budget_usd, 2)}</td><td>${fmtNum(p.shares, 4)}</td><td>${fmtNum(p.entry_px, 3)}</td><td>${fmtNum(p.net_cost, 4)}</td></tr>`).join('') : '<tr><td colspan="7">当前无持仓</td></tr>'}
+        </table></div>
+      </div>
+
+      <div class="card">
+        <div class="row"><h2 style="margin:0">汇总 ms 延迟 & 总回测偏差</h2><span class="sub">跨重启持久化汇总（fills + orders + decisions + 实时 WS）</span></div>
+        <h3 style="font-size:14px;margin:4px 0 8px">全链路延迟汇总（ms，基准 1000ms）</h3>
+        <div class="tiles" style="margin:0 0 14px">
+          <div class="tile"><div class="k">全链路 E2E（收盘→ACK）</div><div class="v">${lE2E?.p50 != null ? Math.round(lE2E.p50) + 'ms' : '—'}</div><div class="n">${lE2E ? `n=${lE2E.n} · p90 ${Math.round(lE2E.p90)}ms` : '等待样本'}</div></div>
+          <div class="tile"><div class="k">信号→确认（总下单耗时）</div><div class="v">${lAck?.p50 != null ? Math.round(lAck.p50) + 'ms' : '—'}</div><div class="n">${lAck ? `n=${lAck.n} · p90 ${Math.round(lAck.p90)} · max ${Math.round(lAck.max)}` : '—'}</div></div>
+          <div class="tile"><div class="k">报价 RTT（get-quote）</div><div class="v">${lQuote?.p50 != null ? Math.round(lQuote.p50) + 'ms' : '—'}</div><div class="n">${lQuote ? `p90 ${Math.round(lQuote.p90)} · max ${Math.round(lQuote.max)}` : '—'}</div></div>
+          <div class="tile"><div class="k">下单 RTT（place-order）</div><div class="v">${lOrder?.p50 != null ? Math.round(lOrder.p50) + 'ms' : '—'}</div><div class="n">${lOrder ? `p90 ${Math.round(lOrder.p90)} · max ${Math.round(lOrder.max)}` : '—'}</div></div>
+          <div class="tile"><div class="k">现货→首尔 / 盘口→首尔</div><div class="v">${lSpot?.p50 != null ? Math.round(lSpot.p50) + 'ms' : '—'}</div><div class="n">盘口 p50 ${lBook?.p50 != null ? Math.round(lBook.p50) + 'ms' : '—'} · 模型 ${lModel?.p50 != null ? lModel.p50.toFixed(1) + 'ms' : '—'}</div></div>
+        </div>
+        <h3 style="font-size:14px;margin:10px 0 8px">总回测偏差汇总（实盘 vs 50% L2 模拟）</h3>
+        <div class="tiles" style="margin:0">
+          <div class="tile"><div class="k">总净利偏差（实盘 − 纸面）</div><div class="v">${dev.pnl_gap_u != null ? fmtU(dev.pnl_gap_u, 3) : '—'}</div><div class="n">实盘 ${fmtU(dev.real_cum_pnl_u, 2)} vs 纸面 ${fmtU(dev.sim50_cum_pnl_u, 2)}</div></div>
+          <div class="tile"><div class="k">总净值偏差</div><div class="v">${dev.nav_gap_pct != null ? fmtPct(dev.nav_gap_pct, 3) : '—'}</div><div class="n">实盘 ${fmtNum(dev.real_nav, 4)} vs 纸面 ${fmtNum(dev.sim50_nav, 4)}</div></div>
+          <div class="tile"><div class="k">成交均价差 / 净成本差</div><div class="v">${dev.mean_diff_net_c != null ? fmtC(dev.mean_diff_net_c, 2) : '—'}</div><div class="n">d_px ${fmtC(dev.mean_diff_px_c, 2)} · ${dev.mean_diff_net_bps != null ? (dev.mean_diff_net_bps >= 0 ? '+' : '') + dev.mean_diff_net_bps + ' bps' : '—'}</div></div>
+          <div class="tile"><div class="k">延迟漂移 / 到达撮合差</div><div class="v">${dev.mean_drift_c != null ? fmtC(dev.mean_drift_c, 2) : '—'}</div><div class="n">arr_err ${fmtC(dev.mean_arr_err_c, 2)} · vs Quote ${fmtC(dev.mean_vs_quote_c, 2)}</div></div>
+          <div class="tile"><div class="k">报价护栏拒单追踪</div><div class="v">${dev.n_quote_rejected ?? 0} 次</div><div class="n">避损 ${dev.quote_reject_lost ?? 0} 场 · 错失 ${dev.quote_reject_won ?? 0} 场</div></div>
+        </div>
+        <div class="note">净成本差/盈亏偏差以负滑点（如 −0.14¢）或正净利差（如 +0.06U）代表实盘优于 50% L2 模拟假设。</div>
+      </div>
+
+      <div class="card">
+        <div class="row"><h2 style="margin:0">真实撮合 vs 50% L2 模拟逐单归因（fills_reconcile）</h2>
+        <span class="sub">共 ${fills.length} 笔</span></div>
+        <div class="scroll"><table>
+          <tr><th>时间（北京）</th><th>场次:m</th><th>方向</th><th>结算 / 盈亏</th><th>单笔回测差</th><th>ask1</th><th>sim50 价/净</th><th>Quote 净</th><th>真实价/净</th><th>偏差 ¢ (bps)</th><th>漂移</th><th>耗时</th></tr>
           ${fills.length ? fills.map(f => `<tr>
             <td>${bjTime(f.t_utc)}</td>
             <td>${f.market_start}:${f.m}</td>
             <td>${esc(f.side)}</td>
             <td>${settleBadge(f)}</td>
+            <td>${f.pnl_gap_u != null ? fmtU(f.pnl_gap_u, 3) : '—'}</td>
             <td>${fmtNum(f.ask1_dec, 2)}</td>
             <td>${fmtNum(f.sim50_dec_px, 3)} / ${fmtNum(f.sim50_dec_net, 4)}</td>
             <td>${fmtNum(f.quote_net_cost, 4)}</td>
             <td><b>${fmtNum(f.real_px, 3)}</b> / ${fmtNum(f.real_net_cost, 4)}</td>
             <td>${fmtC(f.diff_net_vs_sim50_dec_c, 2)} ${f.diff_net_vs_sim50_dec_bps != null ? `(${f.diff_net_vs_sim50_dec_bps >= 0 ? '+' : ''}${Math.round(f.diff_net_vs_sim50_dec_bps)})` : ''}</td>
             <td>${fmtC(f.book_drift_exec_c, 2)}</td>
-            <td>${fmtC(f.diff_net_vs_sim50_arr_c, 2)}</td>
             <td>${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}</td>
           </tr>`).join('') : '<tr><td colspan="12" style="text-align:center;color:var(--muted)">暂无成交归因记录</td></tr>'}
         </table></div>
-        <div class="note">负值（如 −1.00¢）表示实盘成交优于 50% L2 模拟假设。总偏差 = 延迟盘口漂移（drift）+ 到达时撮合模型差（arr_err）。</div>
       </div>
     `;
 
     el.querySelectorAll('#pf-lrange button').forEach(b => {
-      b.onclick = () => { liveRange = b.dataset.r; renderLive(el, feed); };
+      b.onclick = () => {
+        LIVEV.range = b.dataset.l; LIVEV.from = LIVEV.to = null;
+        el.querySelectorAll('#pf-lrange button').forEach(x => x.classList.toggle('on', x === b));
+        drawLiveChartsOnly(feed);
+      };
     });
-
-    if (pts.length) {
-      const labels = pts.map(p => (isPerTrade && p[8] != null) ? (p[8] === 0 ? '起点' : `#${p[8]} ${bjShort(p[0]).slice(0, 5)}`) : bjTime(p[0]));
-      const navIdx = isPerTrade ? 2 : 4;
-      const navData = pts.map(p => +p[navIdx]);
-      let peak = cap0;
-      const ddFixed = pts.map(p => {
-        const eqv = +p[1];
-        peak = Math.max(peak, eqv);
-        return ((eqv - peak) / cap0) * 100.0;
-      });
-      charts.liveNav = makeLineChart(
-        el.querySelector('#pf-live-nav-plot'),
-        labels,
-        [{
-          label: '已结算净值',
-          data: navData,
-          borderColor: cssVar('--long') || '#1baf7a',
-          backgroundColor: cssVar('--long') || '#1baf7a',
-          borderWidth: 2,
-          pointRadius: pts.length <= 60 ? 3.5 : 1.5,
-          pointHoverRadius: 5,
-        }],
-        {
-          tooltipFmt: c => {
-            const p = pts[c.dataIndex];
-            if (isPerTrade && p[8] > 0) {
-              return `#${p[8]} ${p[6]} ${p[5]} ${fmtU(p[4], 2)} → 权益 ${(+p[1]).toFixed(2)}U（净值 ${(+p[2]).toFixed(4)}）`;
-            }
-            return `净值 ${(+c.raw).toFixed(4)}（${(+p[1]).toFixed(2)}U）`;
-          },
-        }
-      );
-      charts.liveDd = makeLineChart(
-        el.querySelector('#pf-live-dd-plot'),
-        labels,
-        [{
-          label: '固定名义回撤 (%)',
-          data: ddFixed,
-          borderColor: cssVar('--dd') || '#e34948',
-          backgroundColor: (cssVar('--dd') || '#e34948') + '22',
-          fill: 'origin',
-          borderWidth: 1.5,
-          pointRadius: pts.length <= 60 ? 2.5 : 0,
-        }],
-        { yMax: 0, yTick: v => v + '%', tooltipFmt: c => `回撤 ${(+c.raw).toFixed(2)}%` }
-      );
-    }
+    const onDate = () => {
+      LIVEV.from = fromLocalBJ(el.querySelector('#pf-lfrom').value);
+      LIVEV.to = fromLocalBJ(el.querySelector('#pf-lto').value);
+      LIVEV.range = null;
+      el.querySelectorAll('#pf-lrange button').forEach(x => x.classList.remove('on'));
+      drawLiveChartsOnly(feed);
+    };
+    el.querySelector('#pf-lfrom').onchange = onDate;
+    el.querySelector('#pf-lto').onchange = onDate;
+    el.querySelector('#pf-lreset').onclick = () => {
+      LIVEV.range = 'all'; LIVEV.from = LIVEV.to = null;
+      el.querySelectorAll('#pf-lrange button').forEach(x => x.classList.toggle('on', x.dataset.l === 'all'));
+      drawLiveChartsOnly(feed);
+    };
+    el.querySelector('#pf-lshow-pnl').onchange = e => { LIVEV.pnl = e.target.checked; saveLiveOpts(); drawLiveChartsOnly(feed); };
+    el.querySelector('#pf-lshow-dd').onchange = e => { LIVEV.dd = e.target.checked; saveLiveOpts(); drawLiveChartsOnly(feed); };
+    el.querySelector('#pf-lshow-paper').onchange = e => { LIVEV.paper = e.target.checked; saveLiveOpts(); drawLiveChartsOnly(feed); };
+    drawLiveChartsOnly(feed);
   }
 
   function renderModel(el, feed) {
@@ -417,12 +916,12 @@
 
   function renderExec(el, feed) {
     const decs = feed.decisions || [];
-    const lat = feed.status?.latency || {};
+    const lat = feed.latency_summary || feed.status?.latency || {};
     const latKeys = Object.keys(lat);
 
     el.innerHTML = `
       <div class="card">
-        <h2>首尔全链路延迟分位（ms）</h2>
+        <h2>首尔全链路延迟分位汇总（ms，跨重启持久化）</h2>
         <div class="scroll"><table>
           <tr><th>链路环节</th><th>样本</th><th>最新</th><th>p50</th><th>p90</th><th>p99</th><th>max</th></tr>
           ${latKeys.length ? latKeys.map(k => {
@@ -488,7 +987,7 @@
       <div class="card">
         <h2>300U 资金与仓位约束</h2>
         <div class="kv">
-          <div><span>初始本金</span><b>${cap0.toFixed(2)}U</b></div>
+          <div><span>当前本金</span><b>${cap0.toFixed(2)}U</b></div>
           <div><span>当前总权益</span><b>${equity.toFixed(2)}U</b></div>
           <div><span>可用 USDT</span><b>${freeUsdt.toFixed(2)}U</b></div>
           <div><span>在途持仓估值</span><b>${posVal.toFixed(2)}U（${lockPct.toFixed(1)}%）</b></div>
@@ -522,11 +1021,19 @@
     `;
   }
 
+  window.addEventListener('resize', () => {
+    if (!lastFeedRef) return;
+    if (lastTabRef === 'live') drawLiveChartsOnly(lastFeedRef);
+    else if (lastTabRef === 'overview') drawOverviewTrack(lastFeedRef);
+  });
+
   window.PFView = {
     destroy: destroyCharts,
     render(tab, feed, errMsg) {
       const el = document.getElementById('pf-app');
       if (!el) return;
+      lastFeedRef = feed;
+      lastTabRef = tab;
       destroyCharts();
       if (!feed) {
         renderEmpty(el, errMsg || '正在加载首尔节点加密数据（live/pf_live.enc.json）…');
@@ -541,12 +1048,14 @@
     accountSummary(feed) {
       if (!feed?.status) return null;
       const st = feed.status;
-      const cap0 = +(feed.initial_capital_usd || 300);
-      const freeUsdt = +(st.free_usdt || 0);
-      const posVal = +(st.portfolio?.totalCurrentValue || 0);
-      const equity = freeUsdt + posVal;
-      const dayPnl = +(st.risk?.daily_pnl || 0);
-      const sincePnl = equity - cap0;
+      const w = feed.live_wallet || {};
+      const cs = feed.curve_stats || {};
+      const cap0 = +(w.initial_capital_usd || feed.initial_capital_usd || 300);
+      const freeUsdt = +(w.wallet_balance ?? st.free_usdt ?? 0);
+      const posVal = +(w.position_value ?? st.portfolio?.totalCurrentValue ?? 0);
+      const equity = +(w.equity ?? (freeUsdt + posVal));
+      const dayPnl = +(w.pnl_today ?? st.risk?.daily_pnl ?? 0);
+      const sincePnl = cs.n_settled ? +(cs.pnl_u || 0) : (equity - cap0);
       const age = ageS(feed.generated_at_utc);
       return {
         capital_u: cap0,
@@ -555,13 +1064,25 @@
         pos_val_u: posVal,
         pnl_today_u: dayPnl,
         pnl_since_u: sincePnl,
-        ret_pct: cap0 > 0 ? sincePnl / cap0 : 0,
+        nav: +(cs.nav ?? (cap0 > 0 ? equity / cap0 : 1)),
+        ret_pct: (cs.nav ?? 1) - 1,
         daily_stop_usd: +(st.config?.daily_stop_usd || 150),
         halted: !!st.risk?.halted,
         mode: st.mode || 'SHADOW',
         stale: age == null || age > 300,
         age_s: age,
       };
+    },
+    equityAt(feed, tsMs) {
+      const pts = parseLivePts(feed);
+      if (!pts.length) return { eq: 0, pnl: 0, active: false };
+      if (tsMs < pts[0].t) return { eq: 0, pnl: 0, active: false };
+      let cur = pts[0];
+      for (const p of pts) {
+        if (p.t <= tsMs) cur = p;
+        else break;
+      }
+      return { eq: cur.eq, pnl: cur.pnl, active: true };
     },
   };
 })();
