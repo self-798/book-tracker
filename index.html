@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>KEEL / TIDE · 策略净值</title>
+<title>KEEL / TIDE / PREDICT · 策略净值</title>
 <style>
 :root {
   color-scheme: light;
@@ -134,6 +134,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div id="public-strategy" class="public-toggle" role="group" aria-label="策略">
         <button type="button" data-value="KEEL" aria-pressed="true">KEEL</button>
         <button type="button" data-value="TIDE" aria-pressed="false">TIDE</button>
+        <button type="button" data-value="PREDICT" aria-pressed="false">PREDICT</button>
       </div>
       <div id="public-period" class="public-toggle" role="group" aria-label="净值粒度">
         <button type="button" data-value="4h" aria-pressed="true">4 小时</button>
@@ -207,7 +208,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <div class="sub" id="meta"></div>
         <div class="status" id="refresh-status" role="status"></div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:nowrap;justify-content:flex-end;flex-shrink:0;margin-left:auto"><label class="tag" style="display:flex;gap:6px;align-items:center;background:transparent;white-space:nowrap">策略<select id="stratsel" style="font:inherit;color:inherit;background:transparent;border:1px solid var(--grid,#ccc);border-radius:6px;padding:2px 6px"><option value="KEEL">KEEL</option><option value="TIDE2">TIDE</option></select></label><button id="lock" class="tag" style="cursor:pointer;background:transparent">退出到公开页</button></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:nowrap;justify-content:flex-end;flex-shrink:0;margin-left:auto"><label class="tag" style="display:flex;gap:6px;align-items:center;background:transparent;white-space:nowrap">策略<select id="stratsel" style="font:inherit;color:inherit;background:transparent;border:1px solid var(--grid,#ccc);border-radius:6px;padding:2px 6px"><option value="KEEL">KEEL</option><option value="TIDE2">TIDE</option><option value="PF">PREDICT</option></select></label><button id="lock" class="tag" style="cursor:pointer;background:transparent">退出到公开页</button></div>
     </div>
 
     <div class="tiles" id="tiles"></div>
@@ -226,6 +227,8 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     <nav class="tabs" id="tabs" aria-label="页面">
       <button data-tab="overview" class="on">概览</button><button data-tab="live">实盘</button><button data-tab="model">模型</button><button data-tab="exec">执行</button><button data-tab="risk">风险</button><button data-tab="tide2">账户总览</button>
     </nav>
+
+    <div id="pf-app" hidden></div>
 
     <div class="card" id="status-card">
       <div class="row"><h2 style="margin:0">系统状态</h2><span class="sub" id="status-time"></span></div>
@@ -548,6 +551,8 @@ const pct = (x, d = 2) => (x >= 0 ? '+' : '') + (x * 100).toFixed(d) + '%';
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let ENC = null, DATA = null, charts = {}, sessionPassword = null, refreshTimer = null, refreshing = false, runtimeMode = 'live';
 let FEED = null, FEED_CHANNEL = null, FEED_SOURCE = null, FEED_TRIED = '', LIVE_CFG = null;
+let PF_FEED = null, PF_FEED_ERR = '';
+const PF_A_DEFAULT = 'https://book-tracker-live.s3.eu-north-1.amazonaws.com/live/pf_live.enc.json';
 const RUNTIME_LATEST = {};
 // Real-time feed: A = S3 (1 min, URL from live_config.json once the bucket exists), B = public data repo (5 min), else daily only.
 const FEED_B = 'https://raw.githubusercontent.com/self-798/book-tracker-live/data/live.enc.json';
@@ -669,6 +674,23 @@ async function loadFeed(pw) {
   }
   FEED_CHANNEL = null; FEED_TRIED = tried.join('，');
 }
+async function loadPfFeed(pw) {
+  if (!LIVE_CFG?.pf_url) {
+    try { const r = await fetch('live_config.json', { cache: 'no-cache', signal: timeoutSignal(10000) }); const cfg = r.ok ? await r.json() : null; if (cfg?.a_url || cfg?.pf_url) LIVE_CFG = { ...(LIVE_CFG || {}), ...cfg }; } catch (e) {}
+  }
+  const url = LIVE_CFG?.pf_url || PF_A_DEFAULT;
+  try {
+    const response = await fetch(url, { cache: 'no-cache', signal: timeoutSignal(20000) });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const env = await response.json();
+    const pf = await openEnvelope(env, pw);
+    if (pf?.feed !== 'pf_live_feed') throw new Error('Invalid PF feed');
+    PF_FEED = pf; PF_FEED_ERR = '';
+    cacheEnv('v6_cache_pf', env);
+  } catch (e) {
+    PF_FEED_ERR = '首尔预测市场实时数据暂时不可用（' + (e?.message || e?.name || '网络错误') + '）';
+  }
+}
 // The feed replaces the daily file's intraday snapshot and account snapshots only when it is newer.
 function applyFeed() {
   if (FEED?.min_page) pageNeed(FEED.min_page);
@@ -703,6 +725,7 @@ async function openFromCache(pw) {
       else if (feed.hist) { const he = JSON.parse(localStorage.getItem('v6_cache_hist') || 'null'), hx = he && await openEnvelope(he, pw);
         if (hx && hx.feed === 'v6_live_hist' && hx.cutoff >= feed.hist.cutoff) { HIST = hx; mergeHist(feed, hx); } else feed = null; } } } catch (e) { feed = null; }
     DATA = data; ENC = d; if (feed) { FEED = feed; FEED_SOURCE = '本地缓存'; }
+    try { const pe = JSON.parse(localStorage.getItem('v6_cache_pf') || 'null'); if (pe) { const px = await openEnvelope(pe, pw); if (px?.feed === 'pf_live_feed') PF_FEED = px; } } catch (e) {}
     sessionPassword = pw; showAdmin();
     applyFeed(); render();
     const age = feed ? fmtAge(ageS(feed.generated_at_utc)) : '—';
@@ -715,6 +738,7 @@ async function unlock(pw, remember) {
   $('#err').textContent = '解密中…';
   const cached = remember && await openFromCache(pw);      // instant start from the local copy, then refresh below
   const feedP = loadFeed(pw).catch(() => {});            // download the feed while the daily file downloads
+  const pfP = loadPfFeed(pw).catch(() => {});
   try { DATA = await decrypt(pw, cached); } catch (e) {
     if (cached) { $('#refresh-status').textContent = '暂时取不到最新数据，正在显示本机缓存的上次数据；稍后自动重试。'; clearInterval(refreshTimer); refreshTimer = setInterval(refreshData, 60000); return; }
     $('#err').textContent = '密钥不对，或者数据暂时取不到。'; store(false, null); return; }
@@ -722,7 +746,7 @@ async function unlock(pw, remember) {
   sessionPassword = pw;
   showAdmin();
   try { applyFeed(); render(); } catch (e) { console.error(e); }      // daily data first
-  try { await feedP; applyFeed(); } catch (e) { /* feed is optional */ }
+  try { await Promise.all([feedP, pfP]); applyFeed(); } catch (e) { /* feed is optional */ }
   render();
   $('#refresh-status').classList.toggle('warn', !!FEED?.__hist_missing); $('#refresh-status').textContent = '实时数据每 60 秒刷新，日频数据每 5 分钟刷新。' +
     (FEED?.__hist_missing ? ' 历史曲线暂时取不到，图上只显示最近部分（下次刷新再取）。' : '');
@@ -756,7 +780,7 @@ async function refreshData(force = false) {
   refreshing = true; refreshStarted = Date.now(); const run = ++refreshRun;
   try {
     const prevFeed = FEED?.generated_at_utc;
-    try { await loadFeed(sessionPassword); } catch (e) { /* keep last feed */ }
+    try { await Promise.all([loadFeed(sessionPassword), loadPfFeed(sessionPassword)]); } catch (e) { /* keep last feed */ }
     if (force || Date.now() - lastDaily > 5 * 60000 || dailyFailed) {
       shellCheck(true);                                    // new page version? (background, the bar shows when there is one)
       try { DATA = await decrypt(sessionPassword, true); lastDaily = Date.now(); dailyFailed = false; }
@@ -1270,7 +1294,7 @@ function viewToHash() {
   const m = location.hash.match(/^#v=(.+)$/); if (!m) return;
   try { const o = JSON.parse(decodeURIComponent(m[1]));
     if (Array.isArray(o.h)) localStorage.setItem(VIEW_KEY, JSON.stringify(o.h));
-    if (o.s === 'KEEL' || o.s === 'TIDE2') localStorage.setItem('v6_strat', o.s);
+    if (o.s === 'KEEL' || o.s === 'TIDE2' || o.s === 'PF') localStorage.setItem('v6_strat', o.s);
     if (typeof o.t === 'string') localStorage.setItem('v6_tab', o.t);
     if (o.l && typeof o.l === 'object') localStorage.setItem('v6_legend_hidden', JSON.stringify(o.l));
   } catch (e) {}
@@ -1377,10 +1401,18 @@ const TAB_OF = { 'acct-card': 'tide2', 't2-live-card': 'live', 'tide2-card': 'ti
 let TAB = 'overview';
 try { TAB = localStorage.getItem('v6_tab') || 'overview'; } catch (e) {}
 function applyTab() {
-  Object.entries(TAB_OF).forEach(([id, t]) => { const el = document.getElementById(id); if (el) el.classList.toggle('tab-off', t !== TAB); });
+  const pf = STRAT === 'PF';
+  const pfApp = document.getElementById('pf-app');
+  if (pfApp) pfApp.hidden = !pf || TAB === 'tide2';
+  Object.entries(TAB_OF).forEach(([id, t]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (pf) el.classList.toggle('tab-off', !(TAB === 'tide2' && id === 'acct-card'));
+    else el.classList.toggle('tab-off', t !== TAB);
+  });
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === TAB));
-  document.querySelectorAll('#viewopts label').forEach(l => { const id = l.querySelector('input').dataset.card; l.style.display = TAB_OF[id] === TAB ? '' : 'none'; });
-  $('#viewopts').style.display = [...document.querySelectorAll('#viewopts label')].some(l => l.style.display !== 'none') ? '' : 'none';
+  document.querySelectorAll('#viewopts label').forEach(l => { const id = l.querySelector('input').dataset.card; l.style.display = (!pf && TAB_OF[id] === TAB) ? '' : 'none'; });
+  $('#viewopts').style.display = (!pf && [...document.querySelectorAll('#viewopts label')].some(l => l.style.display !== 'none')) ? '' : 'none';
 }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => {
   TAB = b.dataset.tab; try { localStorage.setItem('v6_tab', TAB); } catch (e) {} viewToHash();
@@ -1579,7 +1611,7 @@ function drawTide2() {
       (PB ? `<td>${(+(PB.q || {})[s] || 0).toFixed(4)}</td><td>${epx((PB.avg || {})[s])}</td>` : '') +
       `<td>${x.keel_other_raw != null ? (+x.keel_other_raw).toFixed(4) : '—'}</td><td>${x.other_qty_merged ?? '—'}</td></tr>`; }).join('') || `<tr><td colspan="${PB ? 9 : 7}">无</td></tr>`);
   const legs = M.legs || {}, fac = M.fac || {}, w = M.weights?.w || {};
-  const legLabels = T.display?.leg_labels || (M.strategy_version === 'v2.5' ? { 'FS-5': 'FS6S1', 'EH4': 'EH4OF' } : {});
+  const legLabels = T.display?.leg_labels || (M.strategy_version === 'v2.5' ? { 'FS-5': 'FS6S1', 'EH4': 'EH4OF', 'IM-1': 'IM-1S' } : {});
   const legDisp = l => legLabels[l] || l;
   const coins = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT'];
   $('#tide2-legs').innerHTML = `<tr><th>腿</th><th>权重</th><th>系数</th>${coins.map(c => `<th>${c.replace('USDT', '')}</th>`).join('')}</tr>` +
@@ -1589,8 +1621,8 @@ function drawTide2() {
   $('#tide2-trades').innerHTML = '<tr><th>腿</th><th>币</th><th>方向</th><th>入场（北京）</th><th>入场价</th><th>止盈</th><th>止损</th></tr>' +
     (tr.map(x => `<tr><td>${esc(legDisp(x.leg))}${x.member ? ' · ' + esc(x.sleeve) + '/' + x.member : ''}</td><td>${esc(String(x.sym).replace('USDT', ''))}</td><td>${x.side > 0 ? '多' : '空'}</td><td>${bjt(x.entry_utc)}</td><td>${(+x.entry_vwap).toFixed(2)}</td><td>${x.tp ? (+x.tp).toFixed(2) : '—'}</td><td>${x.stop ? (+x.stop).toFixed(2) : '—'}</td></tr>`).join('') || '<tr><td colspan="7">无</td></tr>');
 }
-// ---- KEEL / TIDE2 strategy view (2026-11-16): same chart functions, TIDE2 data swapped in while they run.
-let STRAT = (() => { try { return localStorage.getItem('v6_strat') === 'TIDE2' ? 'TIDE2' : 'KEEL'; } catch (e) { return 'KEEL'; } })();
+// ---- KEEL / TIDE2 / PF strategy view
+let STRAT = (() => { try { const v = localStorage.getItem('v6_strat'); return (v === 'TIDE2' || v === 'PF') ? v : 'KEEL'; } catch (e) { return 'KEEL'; } })();
 try { TAB = localStorage.getItem('v6_tab') || TAB; } catch (e) {}
 let T2_ACTIVE = false;
 if (STRAT === 'TIDE2') { TRACK.range = 'all'; setTimeout(() => document.querySelectorAll('#trange button').forEach(x => x.classList.toggle('on', x.dataset.t === 'all')), 0); }
@@ -1647,6 +1679,20 @@ for (const n of ['drawStatus', 'drawRisk', 'drawOrders', 'drawCost', 'drawLatenc
   if (typeof globalThis[n] === 'function') globalThis[n] = t2Wrap(globalThis[n], 'shared');
 const keelRender = render;
 render = function () {
+  if (STRAT === 'PF') {
+    const sel = document.getElementById('stratsel'); if (sel) sel.value = 'PF';
+    $('#title').textContent = 'PREDICT 预测市场 · 跟踪';
+    const ps = PF_FEED?.status;
+    $('#meta').textContent = ps
+      ? `${ps.strategy || 'M4a_Shrink_BBO_2c_Hold'} · 首尔节点 43.108.113.172 · 模式 ${ps.mode || '—'} · 本金 ${PF_FEED.initial_capital_usd ?? 300}U · 最近更新 ${bj(PF_FEED.generated_at_utc)}（北京）`
+      : (PF_FEED_ERR || '正在连接首尔节点实时加密流…');
+    try { drawAcct(); } catch (e) { console.error(e); }
+    applyTab();
+    if (TAB !== 'tide2') window.PFView?.render(TAB, PF_FEED, PF_FEED_ERR);
+    else window.PFView?.destroy();
+    return;
+  }
+  window.PFView?.destroy();
   if (STRAT !== 'TIDE2' || !t2Data(DATA)) {
     for (const id of T2_HID) { const el = document.getElementById(id); if (el) el.hidden = false; }
     T2_HID.clear(); keelRender(); stratChrome(); return;
@@ -1667,7 +1713,7 @@ function t2Notes() {
   }
   const TD = FEED?.tide2?.display || DATA?.tide2?.display || {};
   const t2Ver = TD.strategy_label || FEED?.tide2?.perf?.strategy || (FEED?.tide2?.model?.strategy_version ? `TIDE ${FEED.tide2.model.strategy_version}` : 'TIDE v2.5');
-  const navDesc = TD.nav_desc || '7 条活跃腿（IM-1 浅回调锁仓 + EH4OF + FS6S1，移除 CTA_4H），按 120 天滚动波动归一、IS 10% 年化波动定标';
+  const navDesc = TD.nav_desc || '7 条活跃腿（IM-1S + EH4OF + FS6S1，移除 CTA_4H），按 120 天滚动波动归一、IS 10% 年化波动定标';
   $('#meta').textContent = `${t2Ver} · 数据截至 ${D.nav[D.nav.length - 1][0]}（UTC）· 回测至 ${D.nav.filter(x => x[2] === 'bt').slice(-1)[0]?.[0] || '—'}，纸面自 ${D.paper_start}` +
     (D.paper_seeded_until ? `（至 ${D.paper_seeded_until} 为补记）` : '') + ` · 下单基数 ${FEED?.__t2?.base ?? 5000}U · ${FEED?.tide2?.ledger?.mode === 'live' ? '实盘' : '影子模式，未下单'}`;
   $('#navnote').textContent = `${t2Ver} 研究日收益（${navDesc}）至 ${D.nav.filter(x => x[2] === 'bt').slice(-1)[0]?.[0]}；纸面自 ${D.paper_start}，` +
@@ -1842,11 +1888,26 @@ function drawAcct() {
         R ? `保证金占用 ${pp(R.margin_use, 1)}` : '—'],
     ];
   }
+  const P = window.PFView?.accountSummary?.(PF_FEED);
+  if (P) {
+    const pfRisk = (P.halted ? '<span class="badge r">日止损锁定</span>' : `今日亏损 ${Math.max(0, -P.pnl_today_u).toFixed(1)} / ${P.daily_stop_usd.toFixed(0)}U · ${P.mode}`) +
+      (P.stale ? ` <span class="badge y">快照 ${fmtAge(P.age_s)}</span>` : '');
+    const futEq = AS ? (+(AS.total?.equity_u || 0)) : (+((W.account || W).equity || 0));
+    const futDay = AS ? (+(AS.total?.pnl_today_u || 0)) : (+((W.account || W).pnl_today || 0));
+    const futSince = AS ? (+(AS.total?.pnl_since_live_u || 0)) : (+((W.account || W).pnl_since_live || 0));
+    const totRow = rows.pop();
+    rows.push(['PREDICT', `${P.capital_u.toFixed(0)}U`, `${P.equity_u.toFixed(2)}U`, uu(P.pnl_today_u), uu(P.pnl_since_u),
+      pct(P.ret_pct, 2) + '（独立钱包）', `${P.pos_val_u.toFixed(2)}U<span class="sub">（在途）</span>`, pfRisk]);
+    rows.push(['<b>期货账户小计</b>', totRow[1], totRow[2], totRow[3], totRow[4], totRow[5], totRow[6], totRow[7]]);
+    rows.push(['<b>全账户合计</b>', `${(+(AS?.keel?.capital_u ?? SZ().capital ?? 0) + P.capital_u).toFixed(0)}U`,
+      `<b>${(futEq + P.equity_u).toFixed(2)}U</b>`, `<b>${uu(futDay + P.pnl_today_u)}</b>`,
+      `<b>${uu(futSince + P.pnl_since_u)}</b>`, '—', '—', '期货 (KEEL+TIDE) + 预测市场钱包']);
+  }
   $('#acct-tab').innerHTML = '<tr><th>策略</th><th>本金</th><th>权益</th><th>今日盈亏</th><th>上线以来盈亏</th><th>收益率</th><th>持仓名义</th><th>风控</th></tr>' +
     rows.map(r => `<tr>${r.map((c, i) => `<td${i === 7 ? ' style="min-width:200px;white-space:normal"' : ''}>${c}</td>`).join('')}</tr>`).join('');
-  $('#acct-meta').textContent = `钱包快照 ${bj(obsAt)}（每 5 分钟）· TIDE 账本 ${fmtAge(ageS(ledUpd))}`;
-  $('#acct-note').textContent = `账户只有一个：KEEL 和 TIDE 共用保证金，交易所只看到两者合并后的净持仓。TIDE 的盈亏按真实成交分账（TIDE 页"实盘账本"），KEEL = 账户 − TIDE，所以 KEEL + TIDE = 账户合计。` +
-    `TIDE 的 ${cap2View}U 是记账保证金，只用来算 TIDE 自己的收益率，没有从账户里划出，KEEL 的本金和杠杆不变。今日从北京 08:00（UTC 00:00）起算。`;
+  $('#acct-meta').textContent = `钱包快照 ${bj(obsAt)}（每 5 分钟）· TIDE 账本 ${fmtAge(ageS(ledUpd))}` + (P ? ` · PREDICT 首尔 ${fmtAge(P.age_s)}` : '');
+  $('#acct-note').textContent = `期货账户只有一个：KEEL 和 TIDE 共用保证金，交易所只看到两者合并后的净持仓。TIDE 的盈亏按真实成交分账（TIDE 页"实盘账本"），KEEL = 账户 − TIDE，所以 KEEL + TIDE = 期货账户小计。` +
+    `TIDE 的 ${cap2View}U 是记账保证金，没有从账户里划出。PREDICT（首尔节点）使用独立的币安预测市场 BSC 钱包，全账户合计仅作跨市场权益汇总。今日从北京 08:00（UTC 00:00）起算。`;
   if (TAB === 'tide2') drawAcctCharts();
 }
 function drawAttrib() {
@@ -1942,7 +2003,7 @@ function drawPerf() {
     ['最大回撤', pct(m.mdd, 2)], ['最长回撤', m.mdd_days + ' 天'], ['胜率', pp(m.win, 1)], ['盈亏比', f(m.pl_ratio)], ['最好一天', pct(m.best, 2)], ['最差一天', pct(m.worst, 2)]]
     .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
   const SEGN = P.segment_labels || ['v6', 'KEEL CF'];
-  const stratNote = P.strategy_note != null ? P.strategy_note : (P.strategy === 'KEEL CF' ? '（回测为样本内参数下的完整历史；纸面自 2026-10-27 起，切换日之前为回放，之后逐日首次记录）' : (String(P.strategy || '').startsWith('TIDE') ? '（7 条活跃腿：IM-1 浅回调锁仓 + EH4OF + FS6S1，移除 CTA_4H，120 天滚动波动归一）' : ''));
+  const stratNote = P.strategy_note != null ? P.strategy_note : (P.strategy === 'KEEL CF' ? '（回测为样本内参数下的完整历史；纸面自 2026-10-27 起，切换日之前为回放，之后逐日首次记录）' : (String(P.strategy || '').startsWith('TIDE') ? '（7 条活跃腿：IM-1S + EH4OF + FS6S1，移除 CTA_4H，120 天滚动波动归一）' : ''));
   $('#perf-seg').innerHTML = PERF_SRC === 'live'
     ? (B?.segments?.length ? '按策略版本分段（迭代日起算新版本）：' + B.segments.map((g, i) => `<b>${SEGN[i] || '版本 ' + (i + 1)}</b> ${g.start} → ${g.end}（${g.days} 天）累计 ${pct(g.metrics?.total ?? 0, 2)}，最大回撤 ${pct(g.metrics?.mdd ?? 0, 2)}`).join('；') +
        (ITERS().length ? `。迭代点：${ITERS().map(i => `${bj(i.t)}（北京）${i.label}`).join('；')}` : '') : '')
@@ -2021,7 +2082,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 40;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 41;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
@@ -2079,6 +2140,7 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
-<script src="public-nav.js?v=40" defer></script>
+<script src="pf-view.js?v=41" defer></script>
+<script src="public-nav.js?v=41" defer></script>
 </body>
 </html>

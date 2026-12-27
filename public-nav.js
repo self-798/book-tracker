@@ -6,6 +6,8 @@
     backtest: { file: 'public_backtest_nav.json', color: '--nav' },
     paper: { file: 'public_paper_nav.json', color: '--nav' }
   };
+  const PF_PUBLIC_URL = 'https://book-tracker-live.s3.eu-north-1.amazonaws.com/live/pf_public_nav.json';
+  let pfData = null, pfLoading = false, pfError = false;
   let strategy = 'KEEL';
   let period = '4h';
   let backtestScale = 'logarithmic';
@@ -25,8 +27,12 @@
     if (name !== 'live' && name !== history) return;
 
     const close = interval[period];
-    const points = (panel.series?.[strategy] || [])
-      .filter(([stamp], index) => (name === 'live' && index === 0) || stamp % close === 0);
+    const isPF = strategy === 'PREDICT';
+    const rawSeries = isPF ? (pfData?.[name] || []) : (panel.series?.[strategy] || []);
+    const points = rawSeries.filter(([stamp], index) => {
+      if (isPF && name === 'backtest') return true;
+      return (name === 'live' && index === 0) || stamp % close === 0;
+    });
     const latest = points.at(-1);
     const canvas = field(name, 'plot');
     const state = field(name, 'state');
@@ -35,10 +41,12 @@
     field(name, 'dd').hidden = canvas.hidden;
     field(name, 'value').textContent = latest ? latest[1].toFixed(4) : '';
     field(name, 'date').textContent = latest
-      ? day(points[0][0]) + ' 至 ' + (period === '4h' ? clock(latest[0]) : day(latest[0]))
+      ? day(points[0][0]) + ' 至 ' + (period === '4h' && !(isPF && name === 'backtest') ? clock(latest[0]) : day(latest[0]))
       : '';
     if (canvas.hidden) {
-      state.textContent = latest ? '图表组件暂时不可用' : panel.error ? '净值暂时不可用' : '暂无此粒度净值';
+      state.textContent = latest ? '图表组件暂时不可用'
+        : isPF ? (pfError ? '净值暂时不可用' : name === 'live' ? '实盘上线未满 24 小时，延迟公开净值将于满 24 小时后显示' : '暂无此粒度净值')
+        : panel.error ? '净值暂时不可用' : '暂无此粒度净值';
       return;
     }
 
@@ -130,8 +138,30 @@
       names.forEach(draw);
     }));
   }
+  async function refreshPF() {
+    if (view.hidden || pfLoading) return;
+    pfLoading = true;
+    try {
+      const response = await fetch(PF_PUBLIC_URL, { cache: 'no-cache', signal: timeoutSignal(12000) });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      if (data?.version !== 1) throw new Error('Invalid PF public NAV');
+      pfData = data;
+      pfError = false;
+    } catch {
+      pfError = true;
+    } finally {
+      pfLoading = false;
+    }
+    if (strategy === 'PREDICT') Object.keys(panels).forEach(draw);
+  }
+
   Object.keys(panels).forEach(refresh);
+  refreshPF();
   setInterval(() => {
-    if (document.visibilityState === 'visible') Object.keys(panels).forEach(refresh);
+    if (document.visibilityState === 'visible') {
+      Object.keys(panels).forEach(refresh);
+      refreshPF();
+    }
   }, 5 * 60 * 1000);
 })();
