@@ -104,11 +104,13 @@
     const eq = st.exec_quality || {};
     const lat = st.latency || {};
     const cap0 = +(feed.initial_capital_usd || 300);
+    const cs = feed.curve_stats || {};
     const freeUsdt = +(st.free_usdt || 0);
     const posVal = +(pf.totalCurrentValue || 0);
     const equity = freeUsdt + posVal;
-    const pnlSince = equity - cap0;
-    const nav = cap0 > 0 ? equity / cap0 : 1;
+    const pnlSince = cs.n_settled ? +(cs.pnl_u || 0) : (equity - cap0);
+    const nav = cs.n_settled ? +(cs.nav || 1) : (cap0 > 0 ? equity / cap0 : 1);
+    const winTxt = cs.n_settled ? `${cs.n_wins}/${cs.n_settled}（${cs.win_rate_pct}%）` : '暂无已结算';
     const dayPnl = +(rk.daily_pnl || 0);
     const dailyStop = +(cfg.daily_stop_usd || 150);
     const hbAge = ageS(st.t || feed.generated_at_utc);
@@ -187,9 +189,9 @@
       <div class="card">
         <div class="tiles" style="margin:0">
           <div class="tile"><div class="k">钱包总权益</div><div class="v">${equity.toFixed(2)}U</div><div class="n">可用 ${freeUsdt.toFixed(2)}U · 在途 ${posVal.toFixed(2)}U</div></div>
-          <div class="tile"><div class="k">上线以来净值</div><div class="v">${nav.toFixed(4)}</div><div class="n">${fmtU(pnlSince)}（${fmtPct((nav - 1) * 100, 2)} · 本金 ${cap0}U）</div></div>
+          <div class="tile"><div class="k">已结算净值（按单）</div><div class="v">${nav.toFixed(4)}</div><div class="n">${fmtU(pnlSince)}（${fmtPct((nav - 1) * 100, 2)} · 本金 ${cap0}U）</div></div>
+          <div class="tile"><div class="k">已结算胜率</div><div class="v">${cs.n_settled ? `${cs.win_rate_pct}%` : '—'}</div><div class="n">${esc(winTxt)} · 在途 ${cs.n_open ?? (pf.activePositionsCount ?? 0)} 笔</div></div>
           <div class="tile"><div class="k">今日盈亏</div><div class="v">${fmtU(dayPnl)}</div><div class="n">日止损 −${dailyStop}U</div></div>
-          <div class="tile"><div class="k">成交与对账</div><div class="v">${eq.n_filled || 0} 笔</div><div class="n">累计投入 ${fmtNum(eq.total_real_usdt || 0, 2)}U · 在途 ${pf.activePositionsCount ?? 0}</div></div>
           <div class="tile"><div class="k">真实 vs sim50 偏差</div><div class="v">${dNetMean != null ? fmtC(dNetMean, 2) : '—'}</div><div class="n">${dNetBps != null ? (dNetBps >= 0 ? '+' : '') + Math.round(dNetBps) + ' bps（负值=价格改善）' : '等待成交'}</div></div>
           <div class="tile"><div class="k">信号→确认中位延迟</div><div class="v">${e2eP50 != null ? Math.round(e2eP50) + 'ms' : '—'}</div><div class="n">模型 ${lat.model_compute_ms?.p50 != null ? lat.model_compute_ms.p50.toFixed(1) + 'ms' : '—'} · 报价 ${lat.quote_rtt_ms?.p50 != null ? Math.round(lat.quote_rtt_ms.p50) + 'ms' : '—'}</div></div>
         </div>
@@ -230,19 +232,33 @@
 
   function renderLive(el, feed) {
     const cap0 = +(feed.initial_capital_usd || 300);
+    const isPerTrade = feed.live_curve?.mode === 'per_trade';
     const ptsAll = (feed.live_curve?.points || []).filter(p => Number.isFinite(Date.parse(p[0])));
     const nowMs = Date.now();
-    const pts = liveRange === '24h' ? ptsAll.filter(p => Date.parse(p[0]) >= nowMs - 864e5)
-      : liveRange === '7d' ? ptsAll.filter(p => Date.parse(p[0]) >= nowMs - 7 * 864e5)
+    const pts = liveRange === '24h' ? ptsAll.filter((p, i) => i === 0 || Date.parse(p[0]) >= nowMs - 864e5)
+      : liveRange === '7d' ? ptsAll.filter((p, i) => i === 0 || Date.parse(p[0]) >= nowMs - 7 * 864e5)
       : ptsAll;
     const cs = feed.curve_stats || {};
     const fills = feed.fills || [];
     const eq = feed.status?.exec_quality || {};
+    const settleBadge = f => {
+      if (f.outcome === 'WIN') return `<span class="badge g">WIN ${fmtU(f.trade_pnl_u, 2)}</span>`;
+      if (f.outcome === 'LOSS') return `<span class="badge r">LOSS ${fmtU(f.trade_pnl_u, 2)}</span>`;
+      if (f.outcome === 'OPEN') return '<span class="badge y">待结算</span>';
+      return `<span class="badge">${esc(f.outcome || f.status || '—')}</span>`;
+    };
+    const subParts = [
+      `上线 ${bjTime(feed.go_live_utc)}`,
+      cs.n_settled != null ? `已结算 ${cs.n_settled} 笔（${cs.n_wins}胜${cs.n_losses}负${cs.win_rate_pct != null ? ` · 胜率 ${cs.win_rate_pct}%` : ''} · 待结算 ${cs.n_open || 0}）` : null,
+      `净值 ${fmtNum(cs.nav ?? 1, 4)}`,
+      `累计 ${fmtU(cs.pnl_u ?? 0)}`,
+      `固定名义最大回撤 ${fmtU(cs.mdd_fixed_u ?? 0)}（${fmtPct(cs.mdd_fixed_pct ?? 0)}）`,
+    ].filter(Boolean).join(' · ');
 
     el.innerHTML = `
       <div class="card">
         <div class="row">
-          <div><h2 style="margin:0">实盘净值与盈亏（固定名义 300U 本金）</h2><div class="sub">上线 ${bjTime(feed.go_live_utc)} · 净值 ${fmtNum(cs.nav ?? 1, 4)} · 累计 ${fmtU(cs.pnl_u ?? 0)} · 固定名义最大回撤 ${fmtU(cs.mdd_fixed_u ?? 0)}（${fmtPct(cs.mdd_fixed_pct ?? 0)}）</div></div>
+          <div><h2 style="margin:0">实盘净值与盈亏（按单结算更新 · 300U 固定名义本金）</h2><div class="sub">${subParts}</div></div>
           <div class="seg" id="pf-lrange">
             <button type="button" data-r="24h" class="${liveRange === '24h' ? 'on' : ''}">24小时</button>
             <button type="button" data-r="7d" class="${liveRange === '7d' ? 'on' : ''}">7天</button>
@@ -251,18 +267,19 @@
         </div>
         <div class="chart"><canvas id="pf-live-nav-plot"></canvas></div>
         <div class="chart small" style="margin-top:12px"><canvas id="pf-live-dd-plot"></canvas></div>
-        <div class="note">权益 = BSC 钱包可用 USDT + Predict.fun 在途持仓估值；回撤分母按初始本金 ${cap0}U 计算（避免盈利稀释回撤口径）。</div>
+        <div class="note">每笔订单到期结算后更新一个净值点（消除盘中估值与赎回前跳动），净值 = 1 + 累计已结算盈亏 / ${cap0}U；回撤分母按初始本金 ${cap0}U 计算。</div>
       </div>
 
       <div class="card">
         <div class="row"><h2 style="margin:0">真实撮合 vs 50% L2 模拟滑点归因（fills_reconcile）</h2>
         <span class="sub">共 ${eq.n_filled || 0} 笔 · 均值 d_px ${fmtC(eq.mean_diff_px_vs_sim50_c)} · d_net ${fmtC(eq.mean_diff_net_vs_sim50_c)} · 漂移 ${fmtC(eq.mean_book_drift_exec_c)} · 撮合差 ${fmtC(eq.mean_diff_net_vs_sim50_arr_c)}</span></div>
         <div class="scroll"><table>
-          <tr><th>时间（北京）</th><th>场次:m</th><th>方向</th><th>ask1</th><th>sim50 价/净</th><th>Quote 净</th><th>真实价/净</th><th>总偏差 ¢ (bps)</th><th>延迟漂移</th><th>撮合差</th><th>耗时</th></tr>
+          <tr><th>时间（北京）</th><th>场次:m</th><th>方向</th><th>结算 / 盈亏</th><th>ask1</th><th>sim50 价/净</th><th>Quote 净</th><th>真实价/净</th><th>总偏差 ¢ (bps)</th><th>延迟漂移</th><th>撮合差</th><th>耗时</th></tr>
           ${fills.length ? fills.map(f => `<tr>
             <td>${bjTime(f.t_utc)}</td>
             <td>${f.market_start}:${f.m}</td>
             <td>${esc(f.side)}</td>
+            <td>${settleBadge(f)}</td>
             <td>${fmtNum(f.ask1_dec, 2)}</td>
             <td>${fmtNum(f.sim50_dec_px, 3)} / ${fmtNum(f.sim50_dec_net, 4)}</td>
             <td>${fmtNum(f.quote_net_cost, 4)}</td>
@@ -271,7 +288,7 @@
             <td>${fmtC(f.book_drift_exec_c, 2)}</td>
             <td>${fmtC(f.diff_net_vs_sim50_arr_c, 2)}</td>
             <td>${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}</td>
-          </tr>`).join('') : '<tr><td colspan="11" style="text-align:center;color:var(--muted)">暂无成交归因记录</td></tr>'}
+          </tr>`).join('') : '<tr><td colspan="12" style="text-align:center;color:var(--muted)">暂无成交归因记录</td></tr>'}
         </table></div>
         <div class="note">负值（如 −1.00¢）表示实盘成交优于 50% L2 模拟假设。总偏差 = 延迟盘口漂移（drift）+ 到达时撮合模型差（arr_err）。</div>
       </div>
@@ -282,15 +299,10 @@
     });
 
     if (pts.length) {
-      const labels = pts.map(p => bjTime(p[0]));
-      const navData = pts.map(p => +p[4]);
-      let peak = 1.0;
-      const ddData = pts.map(p => {
-        const eqv = +p[1];
-        peak = Math.max(peak, eqv);
-        return ((eqv - peak) / cap0) * 100.0;
-      });
-      peak = cap0;
+      const labels = pts.map(p => (isPerTrade && p[8] != null) ? (p[8] === 0 ? '起点' : `#${p[8]} ${bjShort(p[0]).slice(0, 5)}`) : bjTime(p[0]));
+      const navIdx = isPerTrade ? 2 : 4;
+      const navData = pts.map(p => +p[navIdx]);
+      let peak = cap0;
       const ddFixed = pts.map(p => {
         const eqv = +p[1];
         peak = Math.max(peak, eqv);
@@ -299,13 +311,37 @@
       charts.liveNav = makeLineChart(
         el.querySelector('#pf-live-nav-plot'),
         labels,
-        [{ label: '实盘净值', data: navData, borderColor: cssVar('--long') || '#1baf7a', borderWidth: 2, pointRadius: pts.length < 40 ? 2 : 0 }],
-        { tooltipFmt: c => `净值 ${(+c.raw).toFixed(4)}（${pts[c.dataIndex][1].toFixed(2)}U）` }
+        [{
+          label: '已结算净值',
+          data: navData,
+          borderColor: cssVar('--long') || '#1baf7a',
+          backgroundColor: cssVar('--long') || '#1baf7a',
+          borderWidth: 2,
+          pointRadius: pts.length <= 60 ? 3.5 : 1.5,
+          pointHoverRadius: 5,
+        }],
+        {
+          tooltipFmt: c => {
+            const p = pts[c.dataIndex];
+            if (isPerTrade && p[8] > 0) {
+              return `#${p[8]} ${p[6]} ${p[5]} ${fmtU(p[4], 2)} → 权益 ${(+p[1]).toFixed(2)}U（净值 ${(+p[2]).toFixed(4)}）`;
+            }
+            return `净值 ${(+c.raw).toFixed(4)}（${(+p[1]).toFixed(2)}U）`;
+          },
+        }
       );
       charts.liveDd = makeLineChart(
         el.querySelector('#pf-live-dd-plot'),
         labels,
-        [{ label: '固定名义回撤 (%)', data: ddFixed, borderColor: cssVar('--dd') || '#e34948', backgroundColor: (cssVar('--dd') || '#e34948') + '22', fill: 'origin', borderWidth: 1.5, pointRadius: 0 }],
+        [{
+          label: '固定名义回撤 (%)',
+          data: ddFixed,
+          borderColor: cssVar('--dd') || '#e34948',
+          backgroundColor: (cssVar('--dd') || '#e34948') + '22',
+          fill: 'origin',
+          borderWidth: 1.5,
+          pointRadius: pts.length <= 60 ? 2.5 : 0,
+        }],
         { yMax: 0, yTick: v => v + '%', tooltipFmt: c => `回撤 ${(+c.raw).toFixed(2)}%` }
       );
     }
