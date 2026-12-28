@@ -313,13 +313,13 @@
       else pts.push(obj);
     }
     pts.sort((a, b) => a.t - b.t);
-    let pkNav = -Infinity, pkEq = -Infinity;
+    let pkNav = -Infinity, pkPnl = 0;
     for (const p of pts) {
       pkNav = Math.max(pkNav, p.nav);
-      pkEq = Math.max(pkEq, p.eq);
+      pkPnl = Math.max(pkPnl, p.pnl);
       p.ddPct = pkNav > 0 ? (p.nav / pkNav - 1) * 100 : 0;
-      p.ddU = p.eq - pkEq;
-      p.ddFixedPct = cap0 > 0 ? (p.eq - pkEq) / cap0 * 100 : 0;
+      p.ddU = p.pnl - pkPnl;
+      p.ddFixedPct = cap0 > 0 ? (p.ddU / cap0) * 100 : 0;
     }
     return pts;
   }
@@ -632,6 +632,9 @@
       tooltipFmt: c => {
         const p = showP[c.dataIndex];
         if (!p) return '';
+        if (p.outcome === 'FLOW') {
+          return `资金划转 · 净值 ${p.nav.toFixed(5)} · 权益 ${p.eq.toFixed(2)}U`;
+        }
         return p.idx === 0
           ? `起点 · 净值 1.0000（权益 ${p.eq.toFixed(2)}U）`
           : `净值 ${p.nav.toFixed(5)}（${fmtPct((p.nav - 1) * 100, 2)}）· 权益 ${p.eq.toFixed(2)}U · 本场 ${fmtU(p.tpnl, 2)} (${p.roundN || 1}单)`;
@@ -991,14 +994,14 @@
 
     el.innerHTML = `
       <div class="card">
-        <h2>300U 资金与仓位约束</h2>
+        <h2>${cap0.toFixed(0)}U 资金与仓位约束</h2>
         <div class="kv">
           <div><span>当前本金</span><b>${cap0.toFixed(2)}U</b></div>
           <div><span>当前总权益</span><b>${equity.toFixed(2)}U</b></div>
           <div><span>可用 USDT</span><b>${freeUsdt.toFixed(2)}U</b></div>
           <div><span>在途持仓估值</span><b>${posVal.toFixed(2)}U（${lockPct.toFixed(1)}%）</b></div>
           <div><span>单笔下单 / 硬顶</span><b>${cfg.budget_usd ?? 5}U / ${cfg.max_order_usd ?? 10}U</b></div>
-          <div><span>每 15m 场次上限</span><b>${cfg.max_per_15m ?? 1} 笔</b></div>
+          <div><span>每 15m 场次上限</span><b>${cfg.max_per_15m == null ? '不限' : cfg.max_per_15m + ' 笔'}</b></div>
           <div><span>最小 edge / 概率门槛</span><b>${((cfg.min_edge ?? 0.02) * 100).toFixed(1)}¢ / ${((cfg.prob_min ?? 0.5) * 100).toFixed(0)}%</b></div>
           <div><span>出场模式</span><b>${cfg.hold_to_expiry ? '持有到期' : '60s 止损'}</b></div>
         </div>
