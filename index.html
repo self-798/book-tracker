@@ -1684,8 +1684,11 @@ render = function () {
     const sel = document.getElementById('stratsel'); if (sel) sel.value = 'PF';
     $('#title').textContent = 'PREDICT 预测市场 · 跟踪';
     const ps = PF_FEED?.status;
+    const legStr = ps?.legs?.length > 1
+      ? ps.legs.map(x => `${x.name}(${x.budget_usd}U)`).join(' + ')
+      : (ps?.strategy || 'M4a_Shrink_BBO_2c_Hold');
     $('#meta').textContent = ps
-      ? `${ps.strategy || 'M4a_Shrink_BBO_2c_Hold'} · 首尔节点 43.108.113.172 · 模式 ${ps.mode || '—'} · 本金 ${PF_FEED.initial_capital_usd ?? 300}U · 最近更新 ${bj(PF_FEED.generated_at_utc)}（北京）`
+      ? `${legStr} · 首尔节点 43.108.113.172 · 模式 ${ps.mode || '—'} · 本金 ${PF_FEED.initial_capital_usd ?? 1500}U · 最近更新 ${bj(PF_FEED.generated_at_utc)}（北京）`
       : (PF_FEED_ERR || '正在连接首尔节点实时加密流…');
     try { drawAcct(); } catch (e) { console.error(e); }
     applyTab();
@@ -1910,7 +1913,7 @@ function drawAcct() {
       `<b>${(futEq + P.equity_u).toFixed(2)}U</b>`, `<b>${uu(futDay + P.pnl_today_u)}</b>`,
       `<b>${uu(futSince + P.pnl_since_u)}</b>`, '—', '—', '期货 (KEEL+TIDE) + 预测市场钱包']);
   } else {
-    rows.push(['PREDICT', '300U', '—', '—', '—', '—', '—', esc(PF_FEED_ERR || '首尔节点数据加载中…')]);
+    rows.push(['PREDICT', '—', '—', '—', '—', '—', '—', esc(PF_FEED_ERR || '首尔节点数据加载中…')]);
     rows.push(['<b>期货账户小计</b>', totRow[1], totRow[2], totRow[3], totRow[4], totRow[5], totRow[6], totRow[7]]);
   }
   $('#acct-tab').innerHTML = '<tr><th>策略</th><th>本金</th><th>权益</th><th>今日盈亏</th><th>上线以来盈亏</th><th>收益率</th><th>持仓名义</th><th>风控</th></tr>' +
@@ -2092,7 +2095,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 46;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 47;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
@@ -2150,7 +2153,7 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
-<script src="pf-view.js?v=46" defer></script>
+<script src="pf-view.js?v=47" defer></script>
 <script src="public-nav.js?v=44" defer></script>
 </body>
 </html>

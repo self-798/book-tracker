@@ -1,4 +1,4 @@
-/* PREDICT (M4a_Shrink_BBO_2c_Hold) dedicated view — exact KEEL/TIDE style, real time axis, no dots, O(N) alignment. */
+/* PREDICT (Dual-Leg: V0_M4a_Hold + A2_M1_AFML_2c_Hold) dedicated view — exact KEEL/TIDE style, real time axis, no dots, O(N) alignment. */
 (() => {
   const esc = x => String(x ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -38,10 +38,11 @@
 
   const latencyLabels = {
     spot_close_to_recv_ms: '币安现货 1m 收盘→首尔到达',
+    tick_close_to_finalize_ms: 'aggTrade 1m 逐笔聚合延迟',
     pf_book_src_to_recv_ms: 'Predict.fun 盘口源→首尔到达',
     decision_lag_ms: '决策唤醒延迟（整分钟后）',
     bbo_age_at_decision_ms: '决策时刻盘口年龄',
-    model_compute_ms: '特征 + M4a 模型计算',
+    model_compute_ms: '特征 + 双腿模型计算',
     quote_rtt_ms: '币安 get-quote 报价 RTT',
     order_rtt_ms: '币安 place-order 下单 RTT',
     signal_to_ack_ms: '信号触发→下单确认（总耗时）',
@@ -55,13 +56,16 @@
     no_bbo: '缺少盘口',
     no_mid5: '缺少 5m 参考价',
     outside_window: '非交易分钟 (m=3..10)',
-    round_limit: '本场已达上限 (1笔)',
+    round_limit: '本场已达上限',
     prob_below_min: '概率低于阈值',
+    v4_vec_unready: '逐笔特征未就绪',
+    opposite_leg_conflict: '反向腿冲突拦截',
     halted: '日止损锁定',
     shadow_signal: '影子信号',
     triggered: '已触发下单',
     quote_reject: '报价风控拒单',
   };
+  const legShort = lg => !lg ? 'V0' : (lg.includes('A2') ? 'A2' : (lg.includes('V0') || lg.includes('M4a') ? 'V0' : lg));
 
   let charts = {};
   const LIVEV = { range: 'all', from: null, to: null, step: 0, pnl: true, dd: true };
@@ -400,9 +404,10 @@
     const accentCol = cssVar('--accent') || '#c98a2e';
     const surfaceCol = cssVar('--surface') || '#fff';
     const datasets = [];
+    const paperLbl = feed.model_ref?.paper_label || '真实 L2 纸面';
     if (pWin.length) {
       datasets.push({
-        label: '真实 L2 纸面 (M4a_Hold · IOC 5U)',
+        label: paperLbl,
         data: pWin.map(p => ({ x: p.t, y: p.nav })),
         borderColor: cssVar('--paper') || '#eb6834',
         borderWidth: 2,
@@ -512,12 +517,19 @@
     const ackP50 = lat.signal_to_ack_ms?.p50;
     const gapU = dev.pnl_gap_u;
 
+    const legsCfg = st.legs || [];
+    const legSummaryTxt = legsCfg.length > 1
+      ? legsCfg.map(x => `${x.name} ${x.budget_usd}U`).join(' + ')
+      : `${st.strategy || '—'} · 单笔 ${cfg.budget_usd ?? 20}U`;
+    const tickBars = st.tick_bars || 0;
+    const tickAge = st.last_tick_age_ms;
+
     const lights = [
       ['首尔执行器', hbAge == null ? 'n' : hbAge <= 120 ? 'g' : hbAge <= 300 ? 'y' : 'r',
         hbAge == null ? '未知' : hbAge <= 120 ? '运行中' : `滞后 ${fmtAge(hbAge)}`,
         `服务器：${feed.server || 'Seoul'} · 最近心跳 ${bjTime(st.t)}（北京）· 运行 ${Math.round((st.uptime_s || 0) / 60)} 分钟`],
-      ['实盘开关', isLive ? 'g' : 'y', isLive ? 'LIVE 实盘' : 'SHADOW 影子',
-        `strategy=${st.strategy || '—'} · exec=${st.exec_mode || '—'} · live_approved=${st.live_approved ? '是' : '否'} · 单笔 ${cfg.budget_usd ?? 5}U`],
+      ['实盘开关', isLive ? 'g' : 'y', isLive ? (legsCfg.length > 1 ? `LIVE 双腿` : 'LIVE 实盘') : 'SHADOW 影子',
+        `${legSummaryTxt} · exec=${st.exec_mode || '—'} · live_approved=${st.live_approved ? '是' : '否'}`],
       ['15m 盘口流', bbo15Age == null ? 'r' : bbo15Age <= 5000 ? 'g' : 'y',
         bbo15Age == null ? '无盘口' : `${m15.bbo.bid.toFixed(2)} / ${m15.bbo.ask.toFixed(2)}`,
         `15m 场次 ${m15.start || '—'} · K15=${m15.k ?? '—'} · 年龄 ${bbo15Age ?? '—'}ms`],
@@ -527,12 +539,20 @@
       ['币安现货流', spotAge == null ? 'r' : spotAge <= 90000 ? 'g' : 'y',
         spotAge == null ? '无数据' : `${st.spot_bars || 0} 根 1m`,
         `最近 1m 收盘到达 ${spotAge != null ? (spotAge / 1000).toFixed(1) + 's 前' : '—'}`],
+      ...(st.need_tick_stream ? [['逐笔特征流', (tickBars >= 1440 && tickAge != null && tickAge <= 15000) ? 'g' : 'y',
+        `${tickBars} 根 1m`,
+        `btcusdt@aggTrade 实时 5s/15s 聚合 · 最近成交 ${tickAge != null ? tickAge + 'ms 前' : '—'}`]] : []),
       ['日止损护栏', rk.halted ? 'r' : Math.abs(Math.min(0, dayPnl)) > dailyStop * 0.7 ? 'y' : 'g',
         rk.halted ? '已锁定' : `${fmtU(dayPnl)} / -${dailyStop}U`,
         `当日开盘权益 ${rk.day_open_equity != null ? (+rk.day_open_equity).toFixed(2) + 'U' : '—'} · 当前 ${rk.last_equity != null ? (+rk.last_equity).toFixed(2) + 'U' : '—'}`],
       ['自动赎回', errCount > 0 ? 'y' : 'g', `${redeems.length} 次记录`,
         `可用 BNB=${(+st.free_bnb || 0).toFixed(4)}（0 gas）· 在途持仓 ${pf.activePositionsCount ?? 0} 个`],
     ];
+
+    const latestT = lastDec.t;
+    const latestPair = latestT ? decs.filter(d => d.t === latestT && d.start === lastDec.start && d.m === lastDec.m) : [];
+    const v0Dec = latestPair.find(d => (d.leg || '').includes('V0') || (d.strategy || '').includes('M4a')) || lastDec;
+    const a2Dec = latestPair.find(d => (d.leg || '').includes('A2') || (d.strategy || '').includes('A2_M1'));
 
     const sVal = lastDec.S ?? lastDec.spot_s;
     const k15 = m15.k ?? lastDec.K15 ?? lastDec.k15;
@@ -547,7 +567,7 @@
         t: f.t_utc,
         kind: f.outcome === 'WIN' ? '结算 WIN' : f.outcome === 'LOSS' ? '结算 LOSS' : (f.outcome || f.status || '成交'),
         badge: f.outcome === 'LOSS' ? 'r' : (f.outcome === 'WIN' ? 'g' : ''),
-        msg: `${f.side} ${fmtNum(f.real_usdt, 2)}U @ ${fmtNum(f.real_px, 3)}（净 ${fmtNum(f.real_net_cost, 4)} · vs sim50 ${fmtC(f.diff_net_vs_sim50_dec_c, 2)}）· ${f.trade_pnl_u != null ? fmtU(f.trade_pnl_u, 2) : esc(f.status || '待结算')} · ${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}`,
+        msg: `[${legShort(f.leg)}] ${f.side} ${fmtNum(f.real_usdt, 2)}U @ ${fmtNum(f.real_px, 3)}（净 ${fmtNum(f.real_net_cost, 4)} · vs sim50 ${fmtC(f.diff_net_vs_sim50_dec_c, 2)}）· ${f.trade_pnl_u != null ? fmtU(f.trade_pnl_u, 2) : esc(f.status || '待结算')} · ${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}`,
       })),
       ...redeems.map(r => ({
         t: r.t,
@@ -586,7 +606,7 @@
           </div>
         </div>
         <div class="legend" style="margin-bottom:6px">
-          <span><i style="background:var(--paper)"></i>真实 L2 纸面（M4a_Hold，IOC 5U，12-20 起）</span>
+          <span><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '真实 L2 纸面')}</span>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起，15m 场次结算衔接）</label>
         </div>
         <div class="sub" id="pf-track-meta" style="margin-bottom:6px"></div>
@@ -606,9 +626,9 @@
           <div><span>5m 起价 (K5)</span><b>${k5 ? (+k5).toFixed(2) : '—'} ${d5bp != null ? `(${d5bp >= 0 ? '+' : ''}${d5bp.toFixed(1)}bp)` : ''}</b></div>
           <div><span>15m 盘口 (Up)</span><b>${m15.bbo ? `${m15.bbo.bid.toFixed(2)} / ${m15.bbo.ask.toFixed(2)}` : '—'}</b></div>
           <div><span>5m 盘口 (Up)</span><b>${m5.bbo ? `${m5.bbo.bid.toFixed(2)} / ${m5.bbo.ask.toFixed(2)}` : '—'}</b></div>
-          <div><span>最新决策时间</span><b>${lastDec.t ? bjTime(lastDec.t) : '—'} (m=${lastDec.m ?? '—'})</b></div>
-          <div><span>M1 先验 / M4a 收缩</span><b>${lastDec.m1_up != null ? (+lastDec.m1_up).toFixed(3) : '—'} / ${lastDec.m4a_up != null ? (+lastDec.m4a_up).toFixed(3) : '—'}</b></div>
-          <div><span>edge vs 2¢ 门槛</span><b>${lastDec.edge != null ? fmtC(lastDec.edge * 100, 2) : '—'} · ${lastDec.triggered ? '已触发下单' : esc(reasonLabels[lastDec.reason] || lastDec.reason || (lastDec.edge != null && lastDec.edge < 0.02 ? 'edge 不足 2¢' : '未触发'))}</b></div>
+          <div><span>最新决策时间</span><b>${lastDec.t ? bjTime(lastDec.t) : '—'} (m=${lastDec.m ?? '—'} · lag ${lastDec.lag_ms ?? '—'}ms)</b></div>
+          <div><span>V0_M4a_Hold（M1/M4a）</span><b>${v0Dec.m1_up != null ? (+v0Dec.m1_up).toFixed(3) : '—'} / ${v0Dec.m4a_up != null ? (+v0Dec.m4a_up).toFixed(3) : '—'} · edge ${v0Dec.edge != null ? fmtC(v0Dec.edge * 100, 2) : '—'}${v0Dec.triggered ? ' (触发)' : ''}</b></div>
+          ${a2Dec ? `<div><span>A2_M1_Hold（M1/base/传导）</span><b>${a2Dec.m1_up != null ? (+a2Dec.m1_up).toFixed(3) : '—'} / ${a2Dec.base_h != null ? (+a2Dec.base_h).toFixed(3) : '—'} · ${a2Dec.req_trans_ok === true ? '传导✓' : a2Dec.req_trans_ok === false ? '传导✗' : esc(reasonLabels[a2Dec.skip] || '—')} · edge ${a2Dec.edge != null ? fmtC(a2Dec.edge * 100, 2) : '—'}${a2Dec.triggered ? ' (触发)' : ''}</b></div>` : `<div><span>edge vs 2¢ 门槛</span><b>${lastDec.edge != null ? fmtC(lastDec.edge * 100, 2) : '—'} · ${lastDec.triggered ? '已触发下单' : esc(reasonLabels[lastDec.reason] || lastDec.reason || (lastDec.edge != null && lastDec.edge < 0.02 ? 'edge 不足 2¢' : '未触发'))}</b></div>`}
         </div>
       </div>
 
@@ -831,8 +851,8 @@
         </div>
         <h3 style="font-size:14px;margin:18px 0 6px">当前在途持仓（${positions.length}）</h3>
         <div class="scroll"><table>
-          <tr><th>开仓时间（北京）</th><th>场次:m</th><th>方向</th><th>投入（U）</th><th>份额</th><th>成交价</th><th>净成本</th></tr>
-          ${positions.length ? positions.map(p => `<tr><td>${bjTime(p.t_utc)}</td><td>${p.market_start}:${p.m}</td><td>${esc(p.side)}</td><td>${fmtNum(p.budget_usd, 2)}</td><td>${fmtNum(p.shares, 4)}</td><td>${fmtNum(p.entry_px, 3)}</td><td>${fmtNum(p.net_cost, 4)}</td></tr>`).join('') : '<tr><td colspan="7">当前无持仓</td></tr>'}
+          <tr><th>开仓时间（北京）</th><th>策略腿</th><th>场次:m</th><th>方向</th><th>投入（U）</th><th>份额</th><th>成交价</th><th>净成本</th></tr>
+          ${positions.length ? positions.map(p => `<tr><td>${bjTime(p.t_utc)}</td><td><span class="badge">${esc(legShort(p.leg))}</span></td><td>${p.market_start}:${p.m}</td><td>${esc(p.side)}</td><td>${fmtNum(p.budget_usd, 2)}</td><td>${fmtNum(p.shares, 4)}</td><td>${fmtNum(p.entry_px, 3)}</td><td>${fmtNum(p.net_cost, 4)}</td></tr>`).join('') : '<tr><td colspan="8">当前无持仓</td></tr>'}
         </table></div>
       </div>
 
@@ -855,15 +875,32 @@
           <div class="tile"><div class="k">报价护栏拒单追踪</div><div class="v">${dev.n_quote_rejected ?? 0} 次</div><div class="n">避损 ${dev.quote_reject_lost ?? 0} 场 · 错失 ${dev.quote_reject_won ?? 0} 场</div></div>
         </div>
         <div class="note">净成本差/盈亏偏差以负滑点或正净利差代表实盘优于 50% L2 模拟假设。</div>
+        ${Object.keys(feed.leg_stats || {}).length ? `
+        <h3 style="font-size:14px;margin:14px 0 8px">分腿实盘绩效</h3>
+        <div class="scroll"><table>
+          <tr><th>策略腿</th><th>已结算</th><th>胜 / 负</th><th>在途</th><th>胜率</th><th>实盘盈亏</th><th>sim50 纸面</th><th>偏差</th><th>均净成本差</th></tr>
+          ${Object.entries(feed.leg_stats).map(([ln, ls]) => `<tr>
+            <td><b>${esc(ln)}</b></td>
+            <td>${ls.n_settled}</td>
+            <td>${ls.n_wins} / ${ls.n_losses}</td>
+            <td>${ls.n_open}</td>
+            <td>${ls.win_rate_pct != null ? ls.win_rate_pct + '%' : '—'}</td>
+            <td>${fmtU(ls.real_pnl_u, 2)}</td>
+            <td>${fmtU(ls.sim50_pnl_u, 2)}</td>
+            <td>${fmtU(ls.pnl_gap_u, 3)}</td>
+            <td>${ls.mean_diff_net_c != null ? fmtC(ls.mean_diff_net_c, 2) : '—'}</td>
+          </tr>`).join('')}
+        </table></div>` : ''}
       </div>
 
       <div class="card">
         <div class="row"><h2 style="margin:0">真实撮合 vs 50% L2 模拟逐单归因（fills_reconcile）</h2>
         <span class="sub">共 ${fills.length} 笔</span></div>
         <div class="scroll"><table>
-          <tr><th>时间（北京）</th><th>场次:m</th><th>方向</th><th>结算 / 盈亏</th><th>单笔回测差</th><th>ask1</th><th>sim50 价/净</th><th>Quote 净</th><th>真实价/净</th><th>偏差 ¢ (bps)</th><th>漂移</th><th>耗时</th></tr>
+          <tr><th>时间（北京）</th><th>腿</th><th>场次:m</th><th>方向</th><th>结算 / 盈亏</th><th>单笔回测差</th><th>ask1</th><th>sim50 价/净</th><th>Quote 净</th><th>真实价/净</th><th>偏差 ¢ (bps)</th><th>漂移</th><th>耗时</th></tr>
           ${fills.length ? fills.map(f => `<tr>
             <td>${bjTime(f.t_utc)}</td>
+            <td><span class="badge">${esc(legShort(f.leg))}</span></td>
             <td>${f.market_start}:${f.m}</td>
             <td>${esc(f.side)}</td>
             <td>${settleBadge(f)}</td>
@@ -875,7 +912,7 @@
             <td>${fmtC(f.diff_net_vs_sim50_dec_c, 2)} ${f.diff_net_vs_sim50_dec_bps != null ? `(${f.diff_net_vs_sim50_dec_bps >= 0 ? '+' : ''}${Math.round(f.diff_net_vs_sim50_dec_bps)})` : ''}</td>
             <td>${fmtC(f.book_drift_exec_c, 2)}</td>
             <td>${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}</td>
-          </tr>`).join('') : '<tr><td colspan="12" style="text-align:center;color:var(--muted)">暂无成交归因记录</td></tr>'}
+          </tr>`).join('') : '<tr><td colspan="13" style="text-align:center;color:var(--muted)">暂无成交归因记录</td></tr>'}
         </table></div>
       </div>
     `;
@@ -920,7 +957,9 @@
       el.innerHTML = '<div class="card"><h2>模型参考</h2><div class="note">暂无 model_ref.json 数据。</div></div>';
       return;
     }
+    const capRef = +(m.capital_usd || 1500);
     const bm = m.backtest_metrics || {};
+    const bLegs = m.backtest_legs || {};
     const bd = m.backtest_daily || [];
     const monthly = m.backtest_monthly_pct || {};
     const strats = m.paper_strategies || [];
@@ -928,6 +967,27 @@
     const metricCard = (label, x) => x ? `
       <div class="tile"><div class="k">${esc(label)}（${x.days}天）</div><div class="v">${fmtPct(x.ret_pct, 1)}</div>
       <div class="n">${fmtU(x.pnl_u, 1)} · 年化 ${fmtPct(x.ann_ret_pct, 0)} · 夏普 ${x.sharpe} · MDD ${fmtPct(x.mdd_pct, 1)}</div></div>` : '';
+
+    const legRow = (label, mx, highlight) => mx?.ALL ? `
+      <tr>
+        <td>${highlight ? '<b>' + esc(label) + '</b>' : esc(label)}</td>
+        <td>${fmtU(mx.IS?.pnl_u, 1)} (${fmtPct(mx.IS?.ret_pct, 1)})</td>
+        <td>${mx.IS?.sharpe ?? '—'}</td>
+        <td>${fmtU(mx.FWD?.pnl_u, 1)} (${fmtPct(mx.FWD?.ret_pct, 1)})</td>
+        <td>${mx.FWD?.sharpe ?? '—'}</td>
+        <td>${highlight ? '<b>' + fmtU(mx.ALL.pnl_u, 1) + '</b>' : fmtU(mx.ALL.pnl_u, 1)} (${fmtPct(mx.ALL.ret_pct, 1)})</td>
+        <td>${mx.ALL.sharpe}</td>
+        <td>${fmtU(mx.ALL.mdd_u, 1)} (${fmtPct(mx.ALL.mdd_pct, 1)})</td>
+        <td>${fmtU(mx.ALL.worst_day_u, 1)}</td>
+      </tr>` : '';
+
+    const srcBadge = s => {
+      if (s.role === 'live_portfolio') return '<span class="badge g">实盘组合</span>';
+      if (s.role === 'live_leg_1') return '<span class="badge g">实盘腿1</span>';
+      if (s.role === 'live_leg_2') return '<span class="badge g">实盘腿2</span>';
+      if (s.source === 'local_v2_live_l2') return '<span class="badge">本地L2</span>';
+      return '<span class="badge">AFML回放</span>';
+    };
 
     el.innerHTML = `
       <div class="card">
@@ -939,11 +999,21 @@
           ${metricCard('全样本合计', bm.ALL)}
         </div>
         <div class="chart"><canvas id="pf-bt-plot"></canvas></div>
-        <div class="note">按 300U 初始本金固定名义累计净值（1 + 累计盈亏 / 300U）；IS = 09-01 ~ 10-22，FWD = 10-23 ~ 12-15（严禁据此重拟合）。</div>
+        <div class="note">按 ${capRef.toFixed(0)}U 本金固定名义累计净值（1 + 累计盈亏 / ${capRef.toFixed(0)}U）；IS = 09-01 ~ 10-22，FWD = 10-23 ~ 12-15（严禁据此重拟合）。</div>
       </div>
 
+      ${Object.keys(bLegs).length ? `
       <div class="card">
-        <h2>回测月度收益（固定名义占 300U 本金）</h2>
+        <h2>106 天冻结回测分腿对比（${capRef.toFixed(0)}U 固定名义 · 1000ms）</h2>
+        <div class="scroll"><table>
+          <tr><th>组合 / 腿</th><th>IS 盈亏</th><th>IS S</th><th>FWD 盈亏</th><th>FWD S</th><th>ALL 盈亏</th><th>ALL S</th><th>ALL MDD</th><th>最差单日</th></tr>
+          ${legRow('Dual-Leg 合计 (20U+20U)', bm, true)}
+          ${Object.values(bLegs).map(lg => legRow(lg.label, lg.metrics, false)).join('')}
+        </table></div>
+      </div>` : ''}
+
+      <div class="card">
+        <h2>回测月度收益（固定名义占 ${capRef.toFixed(0)}U 本金）</h2>
         <div class="scroll"><table>
           <tr>${Object.keys(monthly).map(k => `<th>${esc(k)}</th>`).join('')}</tr>
           <tr>${Object.values(monthly).map(v => `<td><b>${fmtPct(v, 1)}</b></td>`).join('')}</tr>
@@ -953,10 +1023,10 @@
       <div class="card">
         <h2>真实 L2 盘口多策略纸面排行榜（IOC20 · 1000ms）</h2>
         <div class="scroll"><table>
-          <tr><th>策略</th><th>来源</th><th>结算</th><th>成交</th><th>止损</th><th>净盈亏</th><th>单笔</th><th>ROI</th><th>成交率</th><th>滑点</th><th>MDD</th></tr>
+          <tr><th>策略</th><th>角色 / 来源</th><th>结算</th><th>成交</th><th>止损</th><th>净盈亏</th><th>单笔</th><th>ROI</th><th>成交率</th><th>滑点</th><th>MDD</th><th>截至 (UTC)</th></tr>
           ${strats.map(s => `<tr>
             <td><b>${esc(s.strategy)}</b></td>
-            <td><span class="badge ${s.source === 'local_v2_live_l2' ? 'g' : ''}">${s.source === 'local_v2_live_l2' ? '本地L2' : 'AFML回放'}</span></td>
+            <td>${srcBadge(s)}</td>
             <td>${s.settled}</td>
             <td>${s.filled}</td>
             <td>${s.stopped}</td>
@@ -966,18 +1036,28 @@
             <td>${fmtNum(s.fill_pct, 1)}%</td>
             <td>${s.avg_slip_c != null ? fmtC(s.avg_slip_c, 3) : '—'}</td>
             <td>${fmtU(s.mdd, 2)}</td>
+            <td>${esc((s.window_end || '').slice(5, 16).replace('T', ' '))}</td>
           </tr>`).join('')}
         </table></div>
-        <div class="note">注：排行榜口径为真实 Predict.fun L2 盘口 20U 单笔模拟（实盘当前使用 5U 单笔 = 0.25× 缩放）。</div>
+        <div class="note">注：排行榜统一采用真实 Predict.fun L2 盘口 IOC20（1000ms 延迟、半量深度）模拟，与当前实盘双腿（各 20U）口径一致。</div>
       </div>
     `;
 
     if (bd.length) {
+      const ds = [
+        { label: 'Dual-Leg 合计 (20U+20U)', data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2.3, pointRadius: 0, pointHoverRadius: 4 },
+      ];
+      if (bLegs.V0_M4a_Hold?.daily_nav?.length === bd.length) {
+        ds.push({ label: 'V0_M4a_Hold (20U)', data: bLegs.V0_M4a_Hold.daily_nav, borderColor: '#eb6834', borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
+      }
+      if (bLegs.A2_M1_Hold?.daily_nav?.length === bd.length) {
+        ds.push({ label: 'A2_M1_Hold (20U)', data: bLegs.A2_M1_Hold.daily_nav, borderColor: cssVar('--long') || '#1baf7a', borderWidth: 1.5, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
+      }
       charts.bt = makeLineChart(
         el.querySelector('#pf-bt-plot'),
         bd.map(r => r[2] || dayLabel(r[0])),
-        [{ label: 'M4a_Hold 固定名义净值', data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 }],
-        { tooltipFmt: c => `净值 ${(+c.raw).toFixed(4)}（${bd[c.dataIndex][4]} · ${fmtU(bd[c.dataIndex][5], 2)}）` }
+        ds,
+        { tooltipFmt: c => `${c.dataset.label}: ${(+c.raw).toFixed(4)}` + (c.datasetIndex === 0 ? `（${bd[c.dataIndex][4]} · ${fmtU(bd[c.dataIndex][5], 2)}）` : '') }
       );
     }
   }
@@ -1010,25 +1090,28 @@
       <div class="card">
         <h2>最近分钟级决策流（decisions.jsonl · 最新 ${decs.length} 条）</h2>
         <div class="scroll"><table>
-          <tr><th>时间（北京）</th><th>m</th><th>S</th><th>K15</th><th>bid/ask</th><th>mid5</th><th>M4a</th><th>edge</th><th>cap</th><th>状态</th></tr>
+          <tr><th>时间（北京）</th><th>腿</th><th>m</th><th>lag</th><th>S</th><th>K15</th><th>bid/ask</th><th>mid5</th><th>prob_s</th><th>edge</th><th>cap</th><th>状态</th></tr>
           ${decs.length ? decs.map(d => {
             const trig = !!d.triggered || d.reason === 'triggered' || d.reason === 'shadow_signal';
             const k15d = d.K15 ?? d.k15;
             const m5Tag = d.mid5_src && d.mid5_src !== 'two_sided' ? ' *' : '';
-            const lbl = trig ? '已触发' : (reasonLabels[d.reason] || d.reason || (d.edge != null && d.edge < 0.02 ? 'edge<2¢' : '未触发'));
+            const probShow = d.prob_s ?? d.m4a_up;
+            let lbl = trig ? '已触发' : (reasonLabels[d.skip || d.reason] || d.skip || d.reason || (d.req_trans_ok === false ? '传导未过' : (d.edge != null && d.edge < 0.02 ? 'edge<2¢' : '未触发')));
             return `<tr>
               <td>${bjTime(d.t)}</td>
+              <td><span class="badge">${esc(legShort(d.leg || d.strategy))}</span></td>
               <td>${d.m ?? '—'}</td>
+              <td>${d.lag_ms != null ? d.lag_ms + 'ms' : '—'}</td>
               <td>${d.S != null ? (+d.S).toFixed(1) : '—'}</td>
               <td>${k15d != null ? (+k15d).toFixed(1) : '—'}</td>
               <td>${d.bid15 != null && d.ask15 != null ? `${(+d.bid15).toFixed(2)}/${(+d.ask15).toFixed(2)}` : '—'}</td>
               <td title="${esc(d.mid5_src || '')}">${d.mid5 != null ? (+d.mid5).toFixed(3) + m5Tag : '—'}</td>
-              <td>${d.m4a_up != null ? (+d.m4a_up).toFixed(3) : '—'}</td>
+              <td>${probShow != null ? (+probShow).toFixed(3) : '—'}</td>
               <td>${d.edge != null ? fmtC(d.edge * 100, 2) : '—'}</td>
               <td>${d.cap != null ? (+d.cap).toFixed(2) : '—'}</td>
               <td><span class="badge ${trig ? 'g' : ''}">${esc(lbl)}</span></td>
             </tr>`;
-          }).join('') : '<tr><td colspan="10" style="text-align:center;color:var(--muted)">暂无决策记录</td></tr>'}
+          }).join('') : '<tr><td colspan="12" style="text-align:center;color:var(--muted)">暂无决策记录</td></tr>'}
         </table></div>
         <div class="note">* 表示 5m 单边极端盘口（bid≥0.90 或 ask≤0.10）采用中点回退估值。</div>
       </div>
@@ -1059,7 +1142,9 @@
           <div><span>当前总权益</span><b>${equity.toFixed(2)}U</b></div>
           <div><span>可用 USDT</span><b>${freeUsdt.toFixed(2)}U</b></div>
           <div><span>在途持仓估值</span><b>${posVal.toFixed(2)}U（${lockPct.toFixed(1)}%）</b></div>
-          <div><span>单笔下单 / 硬顶</span><b>${cfg.budget_usd ?? 5}U / ${cfg.max_order_usd ?? 10}U</b></div>
+          <div><span>单笔下单 / 硬顶</span><b>${cfg.budget_usd ?? 20}U / ${cfg.max_order_usd ?? 25}U</b></div>
+          <div><span>活跃策略腿</span><b>${(st.legs || []).length > 1 ? st.legs.map(x => `${x.name}(${x.budget_usd}U)`).join(' + ') : (st.strategy || '—')}</b></div>
+          <div><span>多腿执行护栏</span><b>${(st.legs || []).length > 1 ? '串行下单 · 反向腿冲突拦截' : '单腿顺序执行'}</b></div>
           <div><span>每 15m 场次上限</span><b>${cfg.max_per_15m == null ? '不限' : cfg.max_per_15m + ' 笔'}</b></div>
           <div><span>最小 edge / 概率门槛</span><b>${((cfg.min_edge ?? 0.02) * 100).toFixed(1)}¢ / ${((cfg.prob_min ?? 0.5) * 100).toFixed(0)}%</b></div>
           <div><span>出场模式</span><b>${cfg.hold_to_expiry ? '持有到期' : '60s 止损'}</b></div>
