@@ -85,20 +85,49 @@
     charts = {};
   }
 
-  function sampleBuckets(pts, stepSec) {
+  function getFlowMap(feed) {
+    const flows = feed?.live_curve?.cash_flows || feed?.curve_stats?.cash_flows || [];
+    const m = new Map();
+    for (const f of flows) {
+      const t = Date.parse(f?.t || '');
+      if (Number.isFinite(t)) m.set(t, f);
+    }
+    return m;
+  }
+
+  function formatFlowNote(e) {
+    if (!e) return '';
+    const amt = +e.amount_usd;
+    const cap = +e.capital_usd;
+    const kind = amt > 0 ? '资金转入 +' : '资金转出 ';
+    const base = `${kind}${Math.abs(amt).toLocaleString('zh-CN', { maximumFractionDigits: 4 })} U · 本金 ${cap.toLocaleString('zh-CN', { maximumFractionDigits: 4 })} U`;
+    return e.note ? `${base}（${e.note}）` : base;
+  }
+
+  function sampleBuckets(pts, stepSec, keepSet) {
     if (!stepSec || pts.length <= 2) return pts;
     const ms = stepSec * 1000;
-    const out = [pts[0]];
+    const picked = new Set([pts[0]]);
+    let lastBucketPt = pts[0];
     let curB = Math.floor(pts[0].t / ms);
     for (let i = 1; i < pts.length; i++) {
       const b = Math.floor(pts[i].t / ms);
-      if (b === curB && out.length > 1) out[out.length - 1] = pts[i];
-      else {
-        out.push(pts[i]);
+      if (b === curB && lastBucketPt !== pts[0]) {
+        picked.delete(lastBucketPt);
+        picked.add(pts[i]);
+        lastBucketPt = pts[i];
+      } else {
+        picked.add(pts[i]);
+        lastBucketPt = pts[i];
         curB = b;
       }
     }
-    return out;
+    if (keepSet && keepSet.size) {
+      for (const p of pts) {
+        if (keepSet.has(p.t) || p.outcome === 'FLOW') picked.add(p);
+      }
+    }
+    return pts.filter(p => picked.has(p));
   }
 
   function pfNavStrip(id, series, wa, wb, onSet) {
@@ -217,10 +246,12 @@
         interaction: { mode: 'nearest', axis: 'x', intersect: false },
         plugins: {
           legend: { display: datasets.length > 1, labels: { color: tx, boxWidth: 12 } },
+          ...(opts.iterAt?.length ? { iterLine: { at: opts.iterAt } } : {}),
           tooltip: {
             callbacks: {
               title: items => items.length ? bjFull(items[0].parsed.x) + ' 北京' : '',
               label: ctx => opts.tooltipFmt ? opts.tooltipFmt(ctx) : `${ctx.dataset.label || ''}: ${(+ctx.parsed.y).toFixed(4)}`,
+              ...(opts.afterLabel ? { afterLabel: opts.afterLabel } : {}),
             },
           },
         },
@@ -364,6 +395,10 @@
 
     const pWin = paperRaw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const lWin = liveOnPaper.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
+    const flowMap = getFlowMap(feed);
+    const flowTimes = [...flowMap.keys()].filter(t => t >= xMin && t <= xMax);
+    const accentCol = cssVar('--accent') || '#c98a2e';
+    const surfaceCol = cssVar('--surface') || '#fff';
     const datasets = [];
     if (pWin.length) {
       datasets.push({
@@ -381,21 +416,33 @@
         data: lWin.map(p => ({ x: p.t, y: p.trackNav })),
         borderColor: cssVar('--long') || '#1baf7a',
         borderWidth: 2,
-        pointRadius: 0,
-        pointHoverRadius: 4,
+        pointRadius: lWin.map(p => (p.outcome === 'FLOW' || flowMap.has(p.t)) ? 4 : 0),
+        pointBackgroundColor: accentCol,
+        pointBorderColor: surfaceCol,
+        pointBorderWidth: 1.5,
+        pointHoverRadius: 5,
       });
     }
 
     charts.track && charts.track.destroy();
     charts.trackDd && charts.trackDd.destroy();
     charts.track = makeTimeChart(canvas, datasets, xMin, xMax, {
+      iterAt: flowTimes,
       tooltipFmt: c => {
         const isLive = c.datasetIndex === 1 || (datasets.length === 1 && datasets[0].label.startsWith('实盘'));
         if (isLive && lWin[c.dataIndex]) {
           const p = lWin[c.dataIndex];
+          if (p.outcome === 'FLOW') {
+            return `资金划转 · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
+          }
           return `实盘 R${p.idx} ${p.outcome || '起点'} · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
         }
         return `纸面净值 ${(+c.parsed.y).toFixed(4)}`;
+      },
+      afterLabel: c => {
+        const isLive = c.datasetIndex === 1 || (datasets.length === 1 && datasets[0].label.startsWith('实盘'));
+        if (isLive && lWin[c.dataIndex]) return formatFlowNote(flowMap.get(lWin[c.dataIndex].t));
+        return '';
       },
     });
 
@@ -413,7 +460,7 @@
       borderWidth: 1.5,
       pointRadius: 0,
       pointHoverRadius: 4,
-    }], xMin, xMax, { yMax: 0, yTicks: 4, yTick: v => (+v).toFixed(1) + '%', tooltipFmt: c => `回撤 ${(+c.parsed.y).toFixed(2)}%` });
+    }], xMin, xMax, { iterAt: flowTimes, yMax: 0, yTicks: 4, yTick: v => (+v).toFixed(1) + '%', tooltipFmt: c => `回撤 ${(+c.parsed.y).toFixed(2)}%` });
 
     pfNavStrip('pf-trackstrip', paperRaw.map(p => [p.t, p.nav]), wa, wb, (a2, b2) => {
       TRACKV.range = null;
@@ -424,8 +471,9 @@
     });
     const meta = document.getElementById('pf-track-meta');
     if (meta && paperRaw.length) {
+      const nRounds = feed.curve_stats?.n_rounds ?? Math.max(0, liveOnPaper.filter(p => p.outcome !== 'FLOW').length - 1);
       meta.textContent = `区间：${bjFull(xMin)} → ${bjFull(xMax)}（北京时间）· 纸面最新 ${paperRaw.at(-1).nav.toFixed(4)}` +
-        (liveOnPaper.length ? ` · 实盘 ${liveOnPaper.length - 1} 场（独立单位净值 ${liveOnPaper.at(-1).nav.toFixed(4)}）` : '');
+        (liveOnPaper.length ? ` · 实盘 ${nRounds} 场（独立单位净值 ${liveOnPaper.at(-1).nav.toFixed(4)}）` : '');
     }
   }
 
@@ -607,8 +655,10 @@
     if (lf && document.activeElement !== lf) lf.value = toLocalBJ(xMin);
     if (lt && document.activeElement !== lt) lt.value = toLocalBJ(xMax);
 
+    const flowMap = getFlowMap(feed);
+    const flowTimes = [...flowMap.keys()].filter(t => t >= xMin && t <= xMax);
     const Pwin = pts.filter(p => p.t >= xMin && p.t <= xMax);
-    const showP = sampleBuckets(Pwin.length ? Pwin : [pts[pts.length - 1]], LIVEV.step);
+    const showP = sampleBuckets(Pwin.length ? Pwin : [pts[pts.length - 1]], LIVEV.step, flowMap);
 
     const pnlBox = document.getElementById('pf-livepnl-box');
     const ddBox = document.getElementById('pf-livedd-box');
@@ -621,14 +671,20 @@
 
     const longCol = cssVar('--long') || '#1baf7a';
     const ddCol = cssVar('--dd') || '#e34948';
+    const accentCol = cssVar('--accent') || '#c98a2e';
+    const surfaceCol = cssVar('--surface') || '#fff';
     charts.liveNav = makeTimeChart(document.getElementById('pf-livenav'), [{
       label: '单位净值',
       data: showP.map(p => ({ x: p.t, y: p.nav })),
       borderColor: longCol,
       borderWidth: 2,
-      pointRadius: 0,
-      pointHoverRadius: 4,
+      pointRadius: showP.map(p => (p.outcome === 'FLOW' || flowMap.has(p.t)) ? 4.5 : 0),
+      pointBackgroundColor: accentCol,
+      pointBorderColor: surfaceCol,
+      pointBorderWidth: 1.5,
+      pointHoverRadius: 5,
     }], xMin, xMax, {
+      iterAt: flowTimes,
       tooltipFmt: c => {
         const p = showP[c.dataIndex];
         if (!p) return '';
@@ -639,6 +695,7 @@
           ? `起点 · 净值 1.0000（权益 ${p.eq.toFixed(2)}U）`
           : `净值 ${p.nav.toFixed(5)}（${fmtPct((p.nav - 1) * 100, 2)}）· 权益 ${p.eq.toFixed(2)}U · 本场 ${fmtU(p.tpnl, 2)} (${p.roundN || 1}单)`;
       },
+      afterLabel: c => formatFlowNote(flowMap.get(showP[c.dataIndex]?.t)),
     });
     if (LIVEV.pnl) {
       charts.livePnl = makeTimeChart(document.getElementById('pf-livepnl'), [{
@@ -651,6 +708,7 @@
         pointRadius: 0,
         pointHoverRadius: 4,
       }], xMin, xMax, {
+        iterAt: flowTimes,
         yTicks: 5,
         yTick: v => (+v).toFixed(1) + 'U',
         tooltipFmt: c => `累计盈亏 ${fmtU(c.parsed.y, 3)}`,
@@ -667,6 +725,7 @@
         pointRadius: 0,
         pointHoverRadius: 4,
       }], xMin, xMax, {
+        iterAt: flowTimes,
         yMax: 0,
         yTicks: 4,
         yTick: v => (+v).toFixed(2) + '%',
@@ -750,7 +809,7 @@
           <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-dd" ${LIVEV.dd ? 'checked' : ''}> 回撤</label>
         </div>
         <div class="sub">上线 ${bjFull(cs.first_fill_utc || feed.go_live_utc)} · 已结算 ${cs.n_rounds ?? 0} 场（${cs.n_settled ?? 0} 单，${cs.n_wins ?? 0}胜${cs.n_losses ?? 0}负${cs.win_rate_pct != null ? ' · 胜率 ' + cs.win_rate_pct + '%' : ''}）· 单位净值 ${fmtNum(cs.nav ?? 1, 4)}（${fmtPct(((cs.nav ?? 1) - 1) * 100, 2)}）· 累计 ${fmtU(cs.pnl_u ?? 0)} · 净值最大回撤 ${fmtPct(cs.mdd_unit_pct ?? 0, 2)} · 权益 ${wEq.toFixed(2)}U</div>
-        <div class="sub" style="margin:10px 0 4px">单位净值（基金算法：出入金按当时净值申购或赎回份额，净值不受影响）</div>
+        <div class="sub" style="margin:10px 0 4px">单位净值（基金算法：出入金按当时净值申购或赎回份额，净值不受影响）${(feed.live_curve?.cash_flows || []).length ? '<span style="margin-left:8px"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--accent);margin-right:4px;vertical-align:0"></i>圆点 = 资金划转 / 扩容节点</span>' : ''}</div>
         <div class="chart"><canvas id="pf-livenav"></canvas></div>
         <div id="pf-livepnl-box"><div class="sub" style="margin:10px 0 4px">累计盈亏（U，上线以来）</div>
         <div class="chart small"><canvas id="pf-livepnl"></canvas></div></div>
