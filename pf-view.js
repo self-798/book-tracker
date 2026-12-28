@@ -520,7 +520,7 @@
     if (TRACKV.v0 && v0Win.length) {
       datasets.push({
         _kind: 'v0',
-        label: 'V0_M4a_Hold 纸面 (20U)',
+        label: 'V0_M4a_Hold 纸面 (50U 估算)',
         data: v0Win.map(p => ({ x: p.t, y: p.nav })),
         borderColor: '#2a78d6',
         borderWidth: 1.6,
@@ -532,7 +532,7 @@
     if (TRACKV.a2 && a2Win.length) {
       datasets.push({
         _kind: 'a2',
-        label: 'A2_M1_Hold 纸面 (20U)',
+        label: 'A2_M1_Hold 纸面 (50U 估算)',
         data: a2Win.map(p => ({ x: p.t, y: p.nav })),
         borderColor: '#8b5cf6',
         borderWidth: 1.6,
@@ -736,8 +736,8 @@
         </div>
         <div class="legend" style="margin-bottom:6px">
           <span><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '双腿合计纸面')}</span>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-v0" ${TRACKV.v0 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#2a78d6"></i>V0_M4a_Hold (20U)</label>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a2" ${TRACKV.a2 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#8b5cf6"></i>A2_M1_Hold (20U)</label>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-v0" ${TRACKV.v0 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#2a78d6"></i>V0_M4a_Hold (50U 估算)</label>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a2" ${TRACKV.a2 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#8b5cf6"></i>A2_M1_Hold (50U 估算)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起，15m 场次结算衔接）</label>
           ${getEventMarkers(feed).length ? `<button type="button" id="pf-tev-toggle" class="lnk" style="margin-left:auto">展开节点（${getEventMarkers(feed).length}）▾</button>` : ''}
         </div>
@@ -1105,7 +1105,7 @@
       el.innerHTML = '<div class="card"><h2>模型参考</h2><div class="note">暂无 model_ref.json 数据。</div></div>';
       return;
     }
-    const capRef = +(m.capital_usd || 1500);
+    const capRef = +(m.capital_usd || 3500);
     const bm = m.backtest_metrics || {};
     const bLegs = m.backtest_legs || {};
     const bd = m.backtest_daily || [];
@@ -1139,7 +1139,7 @@
 
     el.innerHTML = `
       <div class="card">
-        <div class="row"><h2 style="margin:0">${esc(m.strategy_name)} · 106 天冻结回测（1000ms）</h2><span class="sub">${esc(m.backtest_window)}</span></div>
+        <div class="row"><h2 style="margin:0">${esc(m.strategy_name)} · 106 天冻结回测估算（1000ms）</h2><span class="sub">${esc(m.backtest_window)}</span></div>
         <div class="note" style="margin-top:0;margin-bottom:12px">${esc(m.sizing_label)}</div>
         <div class="tiles" style="margin:0 0 14px">
           ${metricCard('IS 样本内', bm.IS)}
@@ -1152,16 +1152,16 @@
 
       ${Object.keys(bLegs).length ? `
       <div class="card">
-        <h2>106 天冻结回测分腿对比（${capRef.toFixed(0)}U 固定名义 · 1000ms）</h2>
+        <h2>106 天冻结回测估算分腿对比（${capRef.toFixed(0)}U 固定名义 · 1000ms）</h2>
         <div class="scroll"><table>
           <tr><th>组合 / 腿</th><th>IS 盈亏</th><th>IS S</th><th>FWD 盈亏</th><th>FWD S</th><th>ALL 盈亏</th><th>ALL S</th><th>ALL MDD</th><th>最差单日</th></tr>
-          ${legRow('Dual-Leg 合计 (20U+20U)', bm, true)}
+          ${legRow('Dual-Leg 合计 (50U+50U 估算)', bm, true)}
           ${Object.values(bLegs).map(lg => legRow(lg.label, lg.metrics, false)).join('')}
         </table></div>
       </div>` : ''}
 
       <div class="card">
-        <h2>回测月度收益（固定名义占 ${capRef.toFixed(0)}U 本金）</h2>
+        <h2>月度收益估算（固定名义占 ${capRef.toFixed(0)}U 本金）</h2>
         <div class="scroll"><table>
           <tr>${Object.keys(monthly).map(k => `<th>${esc(k)}</th>`).join('')}</tr>
           <tr>${Object.values(monthly).map(v => `<td><b>${fmtPct(v, 1)}</b></td>`).join('')}</tr>
@@ -1169,9 +1169,9 @@
       </div>
 
       <div class="card">
-        <h2>真实 L2 纸面走势（双腿合计 + V0 / A2 分腿，${capRef.toFixed(0)}U 本金 · 12-20 起）</h2>
+        <h2>L2 纸面净值估算（双腿合计 + V0 / A2 分腿，${capRef.toFixed(0)}U 本金 · 12-20 起）</h2>
         <div class="chart"><canvas id="pf-paper-legs-plot"></canvas></div>
-        <div class="note">三条曲线均按 ${capRef.toFixed(0)}U 本金固定名义累计净值（1 + 累计盈亏 / ${capRef.toFixed(0)}U），12-20 ~ 12-27 为 8 天真实 L2 基准回放，12-28 起随实盘结算自动延续。</div>
+        <div class="note">历史曲线按 3,500 U 本金，将每笔 20 U 的 L2 回放盈亏放大 2.5 倍。组合自实盘启动后衔接实际预算的模拟净值，分腿按历史回放结束后的模拟盈亏延续。</div>
       </div>
 
       <div class="card">
@@ -1193,19 +1193,19 @@
             <td>${esc((s.window_end || '').slice(5, 16).replace('T', ' '))}</td>
           </tr>`).join('')}
         </table></div>
-        <div class="note">注：排行榜统一采用真实 Predict.fun L2 盘口 IOC20（1000ms 延迟、半量深度）模拟，与当前实盘双腿（各 20U）口径一致。</div>
+        <div class="note">注：排行榜统一采用真实 Predict.fun L2 盘口 IOC20（1000ms 延迟、半量深度）模拟，保留每笔 20 U 的原始回放结果，未按 50 U 放大。</div>
       </div>
     `;
 
     if (bd.length) {
       const ds = [
-        { label: 'Dual-Leg 合计 (20U+20U)', data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2.3, pointRadius: 0, pointHoverRadius: 4 },
+        { label: 'Dual-Leg 合计 (50U+50U 估算)', data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2.3, pointRadius: 0, pointHoverRadius: 4 },
       ];
       if (bLegs.V0_M4a_Hold?.daily_nav?.length === bd.length) {
-        ds.push({ label: 'V0_M4a_Hold (20U)', data: bLegs.V0_M4a_Hold.daily_nav, borderColor: '#eb6834', borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
+        ds.push({ label: 'V0_M4a_Hold (50U 估算)', data: bLegs.V0_M4a_Hold.daily_nav, borderColor: '#eb6834', borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
       }
       if (bLegs.A2_M1_Hold?.daily_nav?.length === bd.length) {
-        ds.push({ label: 'A2_M1_Hold (20U)', data: bLegs.A2_M1_Hold.daily_nav, borderColor: cssVar('--long') || '#1baf7a', borderWidth: 1.5, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
+        ds.push({ label: 'A2_M1_Hold (50U 估算)', data: bLegs.A2_M1_Hold.daily_nav, borderColor: cssVar('--long') || '#1baf7a', borderWidth: 1.5, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
       }
       charts.bt = makeLineChart(
         el.querySelector('#pf-bt-plot'),
@@ -1225,9 +1225,9 @@
     if (pCanvas && pTimes.length) {
       const pMin = Math.min(...pTimes), pMax = Math.max(pMin + 60000, Math.max(...pTimes));
       const pds = [];
-      if (paperRaw.length) pds.push({ label: 'Dual-Leg 合计 (20U+20U)', data: paperRaw.map(p => ({ x: p.t, y: p.nav })), borderColor: cssVar('--paper') || '#eb6834', borderWidth: 2.2, pointRadius: 0, pointHoverRadius: 4 });
-      if (v0Raw.length) pds.push({ label: 'V0_M4a_Hold (20U)', data: v0Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#2a78d6', borderWidth: 1.7, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
-      if (a2Raw.length) pds.push({ label: 'A2_M1_Hold (20U)', data: a2Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#8b5cf6', borderWidth: 1.7, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
+      if (paperRaw.length) pds.push({ label: 'Dual-Leg 合计 (50U+50U 估算)', data: paperRaw.map(p => ({ x: p.t, y: p.nav })), borderColor: cssVar('--paper') || '#eb6834', borderWidth: 2.2, pointRadius: 0, pointHoverRadius: 4 });
+      if (v0Raw.length) pds.push({ label: 'V0_M4a_Hold (50U 估算)', data: v0Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#2a78d6', borderWidth: 1.7, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
+      if (a2Raw.length) pds.push({ label: 'A2_M1_Hold (50U 估算)', data: a2Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#8b5cf6', borderWidth: 1.7, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
       charts.paperLegs = makeTimeChart(pCanvas, pds, pMin, pMax, {
         tooltipFmt: c => `${c.dataset.label}: ${(+c.parsed.y).toFixed(4)}（${fmtU(((+c.parsed.y) - 1) * capRef, 2)}）`,
       });
