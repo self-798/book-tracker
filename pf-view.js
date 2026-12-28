@@ -109,29 +109,78 @@
   }
 
   function getEventMarkers(feed) {
-    const items = [];
+    const iters = [];
     for (const it of (feed?.iterations || [])) {
       const t = Date.parse(it?.t || '');
-      if (Number.isFinite(t) && it.label) items.push({ t, kind: it.kind || 'iter', label: String(it.label) });
+      if (Number.isFinite(t) && it.label) {
+        iters.push({
+          t,
+          kind: it.kind === 'launch' ? 'launch' : 'iter',
+          title: String(it.label),
+          flowText: '',
+        });
+      }
     }
+    const flows = [];
     for (const f of (feed?.live_curve?.cash_flows || feed?.curve_stats?.cash_flows || [])) {
       const t = Date.parse(f?.t || '');
       if (!Number.isFinite(t)) continue;
-      items.push({ t, kind: 'flow', label: formatFlowNote(f) });
+      const amt = +f.amount_usd;
+      const cap = +f.capital_usd;
+      const sign = amt >= 0 ? '+' : '';
+      const shortFlow = `${sign}${amt.toLocaleString('zh-CN', { maximumFractionDigits: 4 })} U → 本金 ${cap.toLocaleString('zh-CN', { maximumFractionDigits: 4 })} U`;
+      flows.push({ t, shortFlow, fullFlow: formatFlowNote(f) });
     }
-    items.sort((a, b) => a.t - b.t);
-    // Merge markers within 5 minutes into a single bottom dot with combined tooltip text
-    const merged = [];
-    for (const it of items) {
-      const prev = merged[merged.length - 1];
-      if (prev && Math.abs(it.t - prev.t) <= 300000) {
-        if (!prev.labels.includes(it.label)) prev.labels.push(it.label);
-        if (it.kind === 'flow') prev.kind = 'flow';
+    const merged = iters.map(x => ({ ...x }));
+    for (const fl of flows) {
+      const match = merged.find(m => Math.abs(m.t - fl.t) <= 300000);
+      if (match) {
+        match.kind = 'both';
+        match.flowText = fl.shortFlow;
       } else {
-        merged.push({ t: it.t, kind: it.kind, labels: [it.label] });
+        merged.push({ t: fl.t, kind: 'flow', title: fl.fullFlow, flowText: '' });
       }
     }
-    return merged.map(m => ({ t: m.t, kind: m.kind, label: m.labels.join(' | ') }));
+    merged.sort((a, b) => a.t - b.t);
+    const badgeTxt = k => k === 'both' ? '策略+资金' : k === 'launch' ? '实盘上线' : k === 'flow' ? '资金划转' : '策略迭代';
+    const badgeCls = k => k === 'flow' ? 'y' : k === 'launch' ? 'g' : '';
+    return merged.map(m => ({
+      t: m.t,
+      kind: m.kind,
+      badge: badgeTxt(m.kind),
+      badgeCls: badgeCls(m.kind),
+      title: m.title,
+      flowText: m.flowText,
+      label: m.flowText ? `${m.title}（${m.flowText}）` : m.title,
+    }));
+  }
+
+  function renderMarkerTable(markers, idPrefix) {
+    if (!markers.length) return '';
+    const rows = [...markers].reverse().map(m => `
+      <tr>
+        <td style="white-space:nowrap">${bjFull(m.t).slice(5, 16)}</td>
+        <td style="white-space:nowrap"><span class="badge ${m.badgeCls}">${esc(m.badge)}</span></td>
+        <td style="text-align:left;white-space:normal;line-height:1.45">${esc(m.title)}${m.flowText ? `<span style="color:var(--text-2)"> · ${esc(m.flowText)}</span>` : ''}</td>
+      </tr>`).join('');
+    return `
+      <div id="${idPrefix}-panel" hidden style="margin:6px 0 10px">
+        <div class="scroll"><table>
+          <tr><th>时间（北京）</th><th>类型</th><th>详情</th></tr>
+          ${rows}
+        </table></div>
+      </div>`;
+  }
+
+  function bindMarkerToggle(root, markers, idPrefix) {
+    const btn = root.querySelector(`#${idPrefix}-toggle`);
+    const panel = root.querySelector(`#${idPrefix}-panel`);
+    if (!btn || !panel) return;
+    btn.onclick = () => {
+      const opening = panel.hidden;
+      panel.hidden = !opening;
+      btn.textContent = opening ? '收起节点 ▴' : `展开节点（${markers.length}）▾`;
+    };
   }
 
   function nearestMarkerText(ptT, markers, pts) {
@@ -690,7 +739,9 @@
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-v0" ${TRACKV.v0 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#2a78d6"></i>V0_M4a_Hold (20U)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a2" ${TRACKV.a2 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#8b5cf6"></i>A2_M1_Hold (20U)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起，15m 场次结算衔接）</label>
+          ${getEventMarkers(feed).length ? `<button type="button" id="pf-tev-toggle" class="lnk" style="margin-left:auto">展开节点（${getEventMarkers(feed).length}）▾</button>` : ''}
         </div>
+        ${renderMarkerTable(getEventMarkers(feed), 'pf-tev')}
         <div class="sub" id="pf-track-meta" style="margin-bottom:6px"></div>
         <div class="chart"><canvas id="pf-track-plot"></canvas></div>
         <div class="sub" style="margin:10px 0 4px">纸面回撤</div>
@@ -743,6 +794,7 @@
     if (tsa2) tsa2.onchange = e => { TRACKV.a2 = e.target.checked; drawOverviewTrack(feed); };
     const tsl = el.querySelector('#pf-tshow-live');
     if (tsl) tsl.onchange = e => { TRACKV.live = e.target.checked; drawOverviewTrack(feed); };
+    bindMarkerToggle(el, getEventMarkers(feed), 'pf-tev');
     drawOverviewTrack(feed);
   }
 
@@ -911,9 +963,12 @@
           <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-dd" ${LIVEV.dd ? 'checked' : ''}> 回撤</label>
         </div>
         <div class="sub">上线 ${bjFull(cs.first_fill_utc || feed.go_live_utc)} · 已结算 ${cs.n_rounds ?? 0} 场（${cs.n_settled ?? 0} 单，${cs.n_wins ?? 0}胜${cs.n_losses ?? 0}负${cs.win_rate_pct != null ? ' · 胜率 ' + cs.win_rate_pct + '%' : ''}）· 单位净值 ${fmtNum(cs.nav ?? 1, 4)}（${fmtPct(((cs.nav ?? 1) - 1) * 100, 2)}）· 累计 ${fmtU(cs.pnl_u ?? 0)} · 净值最大回撤 ${fmtPct(cs.mdd_unit_pct ?? 0, 2)} · 权益 ${wEq.toFixed(2)}U</div>
-        <div class="sub" style="margin:10px 0 4px">单位净值（基金算法：出入金按当时净值申购或赎回份额，净值不受影响）${getEventMarkers(feed).length ? '<span style="margin-left:8px"><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:4px;vertical-align:1px"></i>底部圆点 = 策略迭代 / 资金划转</span>' : ''}</div>
+        <div class="row" style="margin:10px 0 4px;gap:8px;align-items:center">
+          <div class="sub">单位净值（基金算法：出入金按当时净值申购或赎回份额，净值不受影响）${getEventMarkers(feed).length ? '<span style="margin-left:8px"><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:4px;vertical-align:1px"></i>底部圆点 = 策略迭代 / 资金划转</span>' : ''}</div>
+          ${getEventMarkers(feed).length ? `<button type="button" id="pf-ev-toggle" class="lnk" style="white-space:nowrap">展开节点（${getEventMarkers(feed).length}）▾</button>` : ''}
+        </div>
+        ${renderMarkerTable(getEventMarkers(feed), 'pf-ev')}
         <div class="chart"><canvas id="pf-livenav"></canvas></div>
-        ${getEventMarkers(feed).length ? `<div class="sub" style="margin:6px 0 2px;line-height:1.5">${getEventMarkers(feed).map(m => `<span style="margin-right:12px;white-space:nowrap"><i style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);margin-right:4px;vertical-align:1px"></i>${bjTime(m.t).slice(0, 11)} ${esc(m.label)}</span>`).join('')}</div>` : ''}
         <div id="pf-livepnl-box"><div class="sub" style="margin:10px 0 4px">累计盈亏（U，上线以来）</div>
         <div class="chart small"><canvas id="pf-livepnl"></canvas></div></div>
         <div id="pf-livedd-box"><div class="sub" style="margin:10px 0 4px">回撤（单位净值相对上线以来最高点；提示框内为对应 U）</div>
@@ -1031,6 +1086,7 @@
     };
     el.querySelector('#pf-lshow-pnl').onchange = e => { LIVEV.pnl = e.target.checked; saveLiveOpts(); drawLiveChartsOnly(feed); };
     el.querySelector('#pf-lshow-dd').onchange = e => { LIVEV.dd = e.target.checked; saveLiveOpts(); drawLiveChartsOnly(feed); };
+    bindMarkerToggle(el, getEventMarkers(feed), 'pf-ev');
     drawLiveChartsOnly(feed);
   }
 
