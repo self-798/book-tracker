@@ -69,7 +69,7 @@
 
   let charts = {};
   const LIVEV = { range: 'all', from: null, to: null, step: 0, pnl: true, dd: true };
-  const TRACKV = { range: 'all', from: null, to: null, live: true };
+  const TRACKV = { range: 'all', from: null, to: null, live: true, v0: true, a2: true };
   try {
     const o = JSON.parse(localStorage.getItem('pf_live_opts_v2') || '{}');
     if (typeof o.pnl === 'boolean') LIVEV.pnl = o.pnl;
@@ -359,9 +359,18 @@
     return pts;
   }
 
+  function parseNavPairs(raw) {
+    return (raw || [])
+      .map(p => ({ t: +p[0] * 1000, nav: +p[1] }))
+      .filter(p => Number.isFinite(p.t) && Number.isFinite(p.nav))
+      .sort((a, b) => a.t - b.t);
+  }
+
   function buildTrackSeries(feed) {
     const src = feed.paper_continuous?.length ? feed.paper_continuous : (feed.model_ref?.paper_m4a_hold_series || []);
-    const paperRaw = src.map(p => ({ t: +p[0] * 1000, nav: +p[1] })).filter(p => Number.isFinite(p.t) && Number.isFinite(p.nav)).sort((a, b) => a.t - b.t);
+    const paperRaw = parseNavPairs(src);
+    const v0Raw = parseNavPairs(feed.paper_legs_continuous?.V0_M4a_Hold?.length ? feed.paper_legs_continuous.V0_M4a_Hold : (feed.model_ref?.paper_v0_series || []));
+    const a2Raw = parseNavPairs(feed.paper_legs_continuous?.A2_M1_Hold?.length ? feed.paper_legs_continuous.A2_M1_Hold : (feed.model_ref?.paper_a2_series || []));
     const livePts = parseLivePts(feed);
     let liveOnPaper = [];
     if (livePts.length) {
@@ -377,16 +386,18 @@
       }
       liveOnPaper = livePts.map(p => ({ ...p, trackNav: p.nav * baseNav, baseNav }));
     }
-    return { paperRaw, liveOnPaper };
+    return { paperRaw, v0Raw, a2Raw, liveOnPaper };
   }
 
   function drawOverviewTrack(feed) {
     const canvas = document.getElementById('pf-track-plot');
     const ddCanvas = document.getElementById('pf-track-dd');
     if (!canvas) return;
-    const { paperRaw, liveOnPaper } = buildTrackSeries(feed);
+    const { paperRaw, v0Raw, a2Raw, liveOnPaper } = buildTrackSeries(feed);
     const allTimes = [
       ...(paperRaw.length ? [paperRaw[0].t, paperRaw[paperRaw.length - 1].t] : []),
+      ...(v0Raw.length ? [v0Raw[0].t, v0Raw[v0Raw.length - 1].t] : []),
+      ...(a2Raw.length ? [a2Raw[0].t, a2Raw[a2Raw.length - 1].t] : []),
       ...(liveOnPaper.length ? [liveOnPaper[0].t, liveOnPaper[liveOnPaper.length - 1].t] : []),
     ];
     if (!allTimes.length) return;
@@ -398,15 +409,18 @@
     const xMin = wa, xMax = Math.max(wa + 60000, wb);
 
     const pWin = paperRaw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
+    const v0Win = v0Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
+    const a2Win = a2Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const lWin = liveOnPaper.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const flowMap = getFlowMap(feed);
     const flowTimes = [...flowMap.keys()].filter(t => t >= xMin && t <= xMax);
     const accentCol = cssVar('--accent') || '#c98a2e';
     const surfaceCol = cssVar('--surface') || '#fff';
     const datasets = [];
-    const paperLbl = feed.model_ref?.paper_label || '真实 L2 纸面';
+    const paperLbl = feed.model_ref?.paper_label || '双腿合计纸面';
     if (pWin.length) {
       datasets.push({
+        _kind: 'dual',
         label: paperLbl,
         data: pWin.map(p => ({ x: p.t, y: p.nav })),
         borderColor: cssVar('--paper') || '#eb6834',
@@ -415,8 +429,33 @@
         pointHoverRadius: 4,
       });
     }
+    if (TRACKV.v0 && v0Win.length) {
+      datasets.push({
+        _kind: 'v0',
+        label: 'V0_M4a_Hold 纸面 (20U)',
+        data: v0Win.map(p => ({ x: p.t, y: p.nav })),
+        borderColor: '#2a78d6',
+        borderWidth: 1.6,
+        borderDash: [5, 4],
+        pointRadius: 0,
+        pointHoverRadius: 4,
+      });
+    }
+    if (TRACKV.a2 && a2Win.length) {
+      datasets.push({
+        _kind: 'a2',
+        label: 'A2_M1_Hold 纸面 (20U)',
+        data: a2Win.map(p => ({ x: p.t, y: p.nav })),
+        borderColor: '#8b5cf6',
+        borderWidth: 1.6,
+        borderDash: [3, 3],
+        pointRadius: 0,
+        pointHoverRadius: 4,
+      });
+    }
     if (TRACKV.live && lWin.length) {
       datasets.push({
+        _kind: 'live',
         label: '实盘（15m 结算，衔接第一单起）',
         data: lWin.map(p => ({ x: p.t, y: p.trackNav })),
         borderColor: cssVar('--long') || '#1baf7a',
@@ -434,19 +473,20 @@
     charts.track = makeTimeChart(canvas, datasets, xMin, xMax, {
       iterAt: flowTimes,
       tooltipFmt: c => {
-        const isLive = c.datasetIndex === 1 || (datasets.length === 1 && datasets[0].label.startsWith('实盘'));
-        if (isLive && lWin[c.dataIndex]) {
+        const k = c.dataset._kind;
+        if (k === 'live' && lWin[c.dataIndex]) {
           const p = lWin[c.dataIndex];
           if (p.outcome === 'FLOW') {
             return `资金划转 · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
           }
           return `实盘 R${p.idx} ${p.outcome || '起点'} · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
         }
-        return `纸面净值 ${(+c.parsed.y).toFixed(4)}`;
+        if (k === 'v0') return `V0_M4a_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
+        if (k === 'a2') return `A2_M1_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
+        return `双腿合计纸面 ${(+c.parsed.y).toFixed(4)}`;
       },
       afterLabel: c => {
-        const isLive = c.datasetIndex === 1 || (datasets.length === 1 && datasets[0].label.startsWith('实盘'));
-        if (isLive && lWin[c.dataIndex]) return formatFlowNote(flowMap.get(lWin[c.dataIndex].t));
+        if (c.dataset._kind === 'live' && lWin[c.dataIndex]) return formatFlowNote(flowMap.get(lWin[c.dataIndex].t));
         return '';
       },
     });
@@ -477,7 +517,9 @@
     const meta = document.getElementById('pf-track-meta');
     if (meta && paperRaw.length) {
       const nRounds = feed.curve_stats?.n_rounds ?? Math.max(0, liveOnPaper.filter(p => p.outcome !== 'FLOW').length - 1);
-      meta.textContent = `区间：${bjFull(xMin)} → ${bjFull(xMax)}（北京时间）· 纸面最新 ${paperRaw.at(-1).nav.toFixed(4)}` +
+      meta.textContent = `区间：${bjFull(xMin)} → ${bjFull(xMax)}（北京时间）· 合计 ${paperRaw.at(-1).nav.toFixed(4)}` +
+        (v0Raw.length ? ` · V0 ${v0Raw.at(-1).nav.toFixed(4)}` : '') +
+        (a2Raw.length ? ` · A2 ${a2Raw.at(-1).nav.toFixed(4)}` : '') +
         (liveOnPaper.length ? ` · 实盘 ${nRounds} 场（独立单位净值 ${liveOnPaper.at(-1).nav.toFixed(4)}）` : '');
     }
   }
@@ -606,7 +648,9 @@
           </div>
         </div>
         <div class="legend" style="margin-bottom:6px">
-          <span><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '真实 L2 纸面')}</span>
+          <span><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '双腿合计纸面')}</span>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-v0" ${TRACKV.v0 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#2a78d6"></i>V0_M4a_Hold (20U)</label>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a2" ${TRACKV.a2 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#8b5cf6"></i>A2_M1_Hold (20U)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起，15m 场次结算衔接）</label>
         </div>
         <div class="sub" id="pf-track-meta" style="margin-bottom:6px"></div>
@@ -655,6 +699,10 @@
         drawOverviewTrack(feed);
       };
     });
+    const tsv0 = el.querySelector('#pf-tshow-v0');
+    if (tsv0) tsv0.onchange = e => { TRACKV.v0 = e.target.checked; drawOverviewTrack(feed); };
+    const tsa2 = el.querySelector('#pf-tshow-a2');
+    if (tsa2) tsa2.onchange = e => { TRACKV.a2 = e.target.checked; drawOverviewTrack(feed); };
     const tsl = el.querySelector('#pf-tshow-live');
     if (tsl) tsl.onchange = e => { TRACKV.live = e.target.checked; drawOverviewTrack(feed); };
     drawOverviewTrack(feed);
@@ -1021,6 +1069,12 @@
       </div>
 
       <div class="card">
+        <h2>真实 L2 纸面走势（双腿合计 + V0 / A2 分腿，${capRef.toFixed(0)}U 本金 · 12-20 起）</h2>
+        <div class="chart"><canvas id="pf-paper-legs-plot"></canvas></div>
+        <div class="note">三条曲线均按 ${capRef.toFixed(0)}U 本金固定名义累计净值（1 + 累计盈亏 / ${capRef.toFixed(0)}U），12-20 ~ 12-27 为 8 天真实 L2 基准回放，12-28 起随实盘结算自动延续。</div>
+      </div>
+
+      <div class="card">
         <h2>真实 L2 盘口多策略纸面排行榜（IOC20 · 1000ms）</h2>
         <div class="scroll"><table>
           <tr><th>策略</th><th>角色 / 来源</th><th>结算</th><th>成交</th><th>止损</th><th>净盈亏</th><th>单笔</th><th>ROI</th><th>成交率</th><th>滑点</th><th>MDD</th><th>截至 (UTC)</th></tr>
@@ -1059,6 +1113,24 @@
         ds,
         { tooltipFmt: c => `${c.dataset.label}: ${(+c.raw).toFixed(4)}` + (c.datasetIndex === 0 ? `（${bd[c.dataIndex][4]} · ${fmtU(bd[c.dataIndex][5], 2)}）` : '') }
       );
+    }
+
+    const { paperRaw, v0Raw, a2Raw } = buildTrackSeries(feed);
+    const pCanvas = el.querySelector('#pf-paper-legs-plot');
+    const pTimes = [
+      ...(paperRaw.length ? [paperRaw[0].t, paperRaw.at(-1).t] : []),
+      ...(v0Raw.length ? [v0Raw[0].t, v0Raw.at(-1).t] : []),
+      ...(a2Raw.length ? [a2Raw[0].t, a2Raw.at(-1).t] : []),
+    ];
+    if (pCanvas && pTimes.length) {
+      const pMin = Math.min(...pTimes), pMax = Math.max(pMin + 60000, Math.max(...pTimes));
+      const pds = [];
+      if (paperRaw.length) pds.push({ label: 'Dual-Leg 合计 (20U+20U)', data: paperRaw.map(p => ({ x: p.t, y: p.nav })), borderColor: cssVar('--paper') || '#eb6834', borderWidth: 2.2, pointRadius: 0, pointHoverRadius: 4 });
+      if (v0Raw.length) pds.push({ label: 'V0_M4a_Hold (20U)', data: v0Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#2a78d6', borderWidth: 1.7, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
+      if (a2Raw.length) pds.push({ label: 'A2_M1_Hold (20U)', data: a2Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#8b5cf6', borderWidth: 1.7, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
+      charts.paperLegs = makeTimeChart(pCanvas, pds, pMin, pMax, {
+        tooltipFmt: c => `${c.dataset.label}: ${(+c.parsed.y).toFixed(4)}（${fmtU(((+c.parsed.y) - 1) * capRef, 2)}）`,
+      });
     }
   }
 
