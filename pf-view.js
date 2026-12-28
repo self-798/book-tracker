@@ -108,6 +108,46 @@
     return e.note ? `${base}（${e.note}）` : base;
   }
 
+  function getEventMarkers(feed) {
+    const items = [];
+    for (const it of (feed?.iterations || [])) {
+      const t = Date.parse(it?.t || '');
+      if (Number.isFinite(t) && it.label) items.push({ t, kind: it.kind || 'iter', label: String(it.label) });
+    }
+    for (const f of (feed?.live_curve?.cash_flows || feed?.curve_stats?.cash_flows || [])) {
+      const t = Date.parse(f?.t || '');
+      if (!Number.isFinite(t)) continue;
+      items.push({ t, kind: 'flow', label: formatFlowNote(f) });
+    }
+    items.sort((a, b) => a.t - b.t);
+    // Merge markers within 5 minutes into a single bottom dot with combined tooltip text
+    const merged = [];
+    for (const it of items) {
+      const prev = merged[merged.length - 1];
+      if (prev && Math.abs(it.t - prev.t) <= 300000) {
+        if (!prev.labels.includes(it.label)) prev.labels.push(it.label);
+        if (it.kind === 'flow') prev.kind = 'flow';
+      } else {
+        merged.push({ t: it.t, kind: it.kind, labels: [it.label] });
+      }
+    }
+    return merged.map(m => ({ t: m.t, kind: m.kind, label: m.labels.join(' | ') }));
+  }
+
+  function nearestMarkerText(ptT, markers, pts) {
+    if (!Number.isFinite(ptT) || !markers?.length || !pts?.length) return '';
+    const hits = [];
+    for (const m of markers) {
+      let best = pts[0], bestD = Math.abs(pts[0].t - m.t);
+      for (let i = 1; i < pts.length; i++) {
+        const d = Math.abs(pts[i].t - m.t);
+        if (d < bestD) { best = pts[i]; bestD = d; }
+      }
+      if (best.t === ptT && bestD <= 1800000) hits.push(m.label);
+    }
+    return hits.join(' | ');
+  }
+
   function sampleBuckets(pts, stepSec, keepSet) {
     if (!stepSec || pts.length <= 2) return pts;
     const ms = stepSec * 1000;
@@ -413,9 +453,8 @@
     const a2Win = a2Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const lWin = liveOnPaper.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const flowMap = getFlowMap(feed);
-    const flowTimes = [...flowMap.keys()].filter(t => t >= xMin && t <= xMax);
-    const accentCol = cssVar('--accent') || '#c98a2e';
-    const surfaceCol = cssVar('--surface') || '#fff';
+    const markers = getEventMarkers(feed);
+    const markerTimes = markers.map(m => m.t).filter(t => t >= xMin && t <= xMax);
     const datasets = [];
     const paperLbl = feed.model_ref?.paper_label || '双腿合计纸面';
     if (pWin.length) {
@@ -460,18 +499,15 @@
         data: lWin.map(p => ({ x: p.t, y: p.trackNav })),
         borderColor: cssVar('--long') || '#1baf7a',
         borderWidth: 2,
-        pointRadius: lWin.map(p => (p.outcome === 'FLOW' || flowMap.has(p.t)) ? 4 : 0),
-        pointBackgroundColor: accentCol,
-        pointBorderColor: surfaceCol,
-        pointBorderWidth: 1.5,
-        pointHoverRadius: 5,
+        pointRadius: 0,
+        pointHoverRadius: 4,
       });
     }
 
     charts.track && charts.track.destroy();
     charts.trackDd && charts.trackDd.destroy();
     charts.track = makeTimeChart(canvas, datasets, xMin, xMax, {
-      iterAt: flowTimes,
+      iterAt: markerTimes,
       tooltipFmt: c => {
         const k = c.dataset._kind;
         if (k === 'live' && lWin[c.dataIndex]) {
@@ -486,7 +522,9 @@
         return `双腿合计纸面 ${(+c.parsed.y).toFixed(4)}`;
       },
       afterLabel: c => {
-        if (c.dataset._kind === 'live' && lWin[c.dataIndex]) return formatFlowNote(flowMap.get(lWin[c.dataIndex].t));
+        if (c.dataset._kind === 'live' && lWin[c.dataIndex]) {
+          return nearestMarkerText(lWin[c.dataIndex].t, markers, lWin);
+        }
         return '';
       },
     });
@@ -505,7 +543,7 @@
       borderWidth: 1.5,
       pointRadius: 0,
       pointHoverRadius: 4,
-    }], xMin, xMax, { iterAt: flowTimes, yMax: 0, yTicks: 4, yTick: v => (+v).toFixed(1) + '%', tooltipFmt: c => `回撤 ${(+c.parsed.y).toFixed(2)}%` });
+    }], xMin, xMax, { iterAt: markerTimes, yMax: 0, yTicks: 4, yTick: v => (+v).toFixed(1) + '%', tooltipFmt: c => `回撤 ${(+c.parsed.y).toFixed(2)}%` });
 
     pfNavStrip('pf-trackstrip', paperRaw.map(p => [p.t, p.nav]), wa, wb, (a2, b2) => {
       TRACKV.range = null;
@@ -724,7 +762,8 @@
     if (lt && document.activeElement !== lt) lt.value = toLocalBJ(xMax);
 
     const flowMap = getFlowMap(feed);
-    const flowTimes = [...flowMap.keys()].filter(t => t >= xMin && t <= xMax);
+    const markers = getEventMarkers(feed);
+    const markerTimes = markers.map(m => m.t).filter(t => t >= xMin && t <= xMax);
     const Pwin = pts.filter(p => p.t >= xMin && p.t <= xMax);
     const showP = sampleBuckets(Pwin.length ? Pwin : [pts[pts.length - 1]], LIVEV.step, flowMap);
 
@@ -739,20 +778,15 @@
 
     const longCol = cssVar('--long') || '#1baf7a';
     const ddCol = cssVar('--dd') || '#e34948';
-    const accentCol = cssVar('--accent') || '#c98a2e';
-    const surfaceCol = cssVar('--surface') || '#fff';
     charts.liveNav = makeTimeChart(document.getElementById('pf-livenav'), [{
       label: '单位净值',
       data: showP.map(p => ({ x: p.t, y: p.nav })),
       borderColor: longCol,
       borderWidth: 2,
-      pointRadius: showP.map(p => (p.outcome === 'FLOW' || flowMap.has(p.t)) ? 4.5 : 0),
-      pointBackgroundColor: accentCol,
-      pointBorderColor: surfaceCol,
-      pointBorderWidth: 1.5,
-      pointHoverRadius: 5,
+      pointRadius: 0,
+      pointHoverRadius: 4,
     }], xMin, xMax, {
-      iterAt: flowTimes,
+      iterAt: markerTimes,
       tooltipFmt: c => {
         const p = showP[c.dataIndex];
         if (!p) return '';
@@ -763,7 +797,7 @@
           ? `起点 · 净值 1.0000（权益 ${p.eq.toFixed(2)}U）`
           : `净值 ${p.nav.toFixed(5)}（${fmtPct((p.nav - 1) * 100, 2)}）· 权益 ${p.eq.toFixed(2)}U · 本场 ${fmtU(p.tpnl, 2)} (${p.roundN || 1}单)`;
       },
-      afterLabel: c => formatFlowNote(flowMap.get(showP[c.dataIndex]?.t)),
+      afterLabel: c => nearestMarkerText(showP[c.dataIndex]?.t, markers, showP),
     });
     if (LIVEV.pnl) {
       charts.livePnl = makeTimeChart(document.getElementById('pf-livepnl'), [{
@@ -776,7 +810,7 @@
         pointRadius: 0,
         pointHoverRadius: 4,
       }], xMin, xMax, {
-        iterAt: flowTimes,
+        iterAt: markerTimes,
         yTicks: 5,
         yTick: v => (+v).toFixed(1) + 'U',
         tooltipFmt: c => `累计盈亏 ${fmtU(c.parsed.y, 3)}`,
@@ -793,7 +827,7 @@
         pointRadius: 0,
         pointHoverRadius: 4,
       }], xMin, xMax, {
-        iterAt: flowTimes,
+        iterAt: markerTimes,
         yMax: 0,
         yTicks: 4,
         yTick: v => (+v).toFixed(2) + '%',
@@ -877,8 +911,9 @@
           <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-dd" ${LIVEV.dd ? 'checked' : ''}> 回撤</label>
         </div>
         <div class="sub">上线 ${bjFull(cs.first_fill_utc || feed.go_live_utc)} · 已结算 ${cs.n_rounds ?? 0} 场（${cs.n_settled ?? 0} 单，${cs.n_wins ?? 0}胜${cs.n_losses ?? 0}负${cs.win_rate_pct != null ? ' · 胜率 ' + cs.win_rate_pct + '%' : ''}）· 单位净值 ${fmtNum(cs.nav ?? 1, 4)}（${fmtPct(((cs.nav ?? 1) - 1) * 100, 2)}）· 累计 ${fmtU(cs.pnl_u ?? 0)} · 净值最大回撤 ${fmtPct(cs.mdd_unit_pct ?? 0, 2)} · 权益 ${wEq.toFixed(2)}U</div>
-        <div class="sub" style="margin:10px 0 4px">单位净值（基金算法：出入金按当时净值申购或赎回份额，净值不受影响）${(feed.live_curve?.cash_flows || []).length ? '<span style="margin-left:8px"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--accent);margin-right:4px;vertical-align:0"></i>圆点 = 资金划转 / 扩容节点</span>' : ''}</div>
+        <div class="sub" style="margin:10px 0 4px">单位净值（基金算法：出入金按当时净值申购或赎回份额，净值不受影响）${getEventMarkers(feed).length ? '<span style="margin-left:8px"><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:4px;vertical-align:1px"></i>底部圆点 = 策略迭代 / 资金划转</span>' : ''}</div>
         <div class="chart"><canvas id="pf-livenav"></canvas></div>
+        ${getEventMarkers(feed).length ? `<div class="sub" style="margin:6px 0 2px;line-height:1.5">${getEventMarkers(feed).map(m => `<span style="margin-right:12px;white-space:nowrap"><i style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);margin-right:4px;vertical-align:1px"></i>${bjTime(m.t).slice(0, 11)} ${esc(m.label)}</span>`).join('')}</div>` : ''}
         <div id="pf-livepnl-box"><div class="sub" style="margin:10px 0 4px">累计盈亏（U，上线以来）</div>
         <div class="chart small"><canvas id="pf-livepnl"></canvas></div></div>
         <div id="pf-livedd-box"><div class="sub" style="margin:10px 0 4px">回撤（单位净值相对上线以来最高点；提示框内为对应 U）</div>
