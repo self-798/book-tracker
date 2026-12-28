@@ -995,7 +995,15 @@
       </div>
 
       <div class="card">
-        <div class="row"><h2 style="margin:0">汇总 ms 延迟 & 总回测偏差</h2><span class="sub">跨重启持久化汇总（fills + orders + decisions + 实时 WS）</span></div>
+        <div class="row"><h2 style="margin:0">实盘绩效、汇总 ms 延迟 & 总回测偏差</h2><span class="sub">跨重启持久化汇总（fills + orders + decisions + 实时 WS）</span></div>
+        <h3 style="font-size:14px;margin:4px 0 8px">实盘核心绩效（全量已结算，基金净值口径）</h3>
+        <div class="tiles" style="margin:0 0 14px">
+          <div class="tile"><div class="k">胜率（按单 / 按场）</div><div class="v">${cs.win_rate_pct != null ? cs.win_rate_pct + '%' : '—'}</div><div class="n">${cs.n_wins ?? 0}胜${cs.n_losses ?? 0}负 · 场次 ${cs.round_win_rate_pct != null ? cs.round_win_rate_pct + '%' : '—'} (${cs.n_rounds ?? 0}场)</div></div>
+          <div class="tile"><div class="k">盈亏比 / 盈利因子 (PF)</div><div class="v">${cs.payoff_ratio != null ? (+cs.payoff_ratio).toFixed(2) + ':1' : '—'}</div><div class="n">PF ${cs.profit_factor != null ? (+cs.profit_factor).toFixed(2) : '—'} · 均盈 ${cs.avg_win_u != null ? fmtU(cs.avg_win_u, 2) : '—'} / 均亏 ${cs.avg_loss_u != null ? '-' + fmtNum(cs.avg_loss_u, 2) + 'U' : '—'}</div></div>
+          <div class="tile"><div class="k">实盘年化（单利）</div><div class="v">${cs.ann_ret_pct != null ? fmtPct(cs.ann_ret_pct, 1) : '—'}</div><div class="n">累计 ${fmtPct(((cs.nav ?? 1) - 1) * 100, 2)} · 运行 ${cs.elapsed_days != null ? (+cs.elapsed_days).toFixed(2) + '天' : '—'}${cs.elapsed_days != null && cs.elapsed_days < 14 ? '（短样本）' : ''}${cs.cagr_pct != null ? ' · 复利 ' + fmtPct(cs.cagr_pct, 1) : ''}</div></div>
+          <div class="tile"><div class="k">最大回撤（净值 / 金额）</div><div class="v">${fmtPct(cs.mdd_unit_pct ?? 0, 2)}</div><div class="n">金额 ${fmtU(cs.mdd_fixed_u ?? 0, 2)} · 纸面 ${fmtPct(cs.mdd_sim_unit_pct ?? 0, 2)}${cs.calmar != null ? ' · 卡玛 ' + cs.calmar : ''}</div></div>
+          <div class="tile"><div class="k">单笔期望 / 实花 ROI</div><div class="v">${cs.expectancy_u != null ? fmtU(cs.expectancy_u, 3) : '—'}</div><div class="n">实花 ROI ${cs.spent_roi_pct != null ? fmtPct(cs.spent_roi_pct, 2) : '—'} · 成交 ${cs.total_spent_u != null ? fmtNum(cs.total_spent_u, 1) + 'U' : '—'}</div></div>
+        </div>
         <h3 style="font-size:14px;margin:4px 0 8px">全链路延迟汇总（ms，基准 1000ms）</h3>
         <div class="tiles" style="margin:0 0 14px">
           <div class="tile"><div class="k">全链路 E2E（收盘→ACK）</div><div class="v">${lE2E?.p50 != null ? Math.round(lE2E.p50) + 'ms' : '—'}</div><div class="n">${lE2E ? `n=${lE2E.n} · p90 ${Math.round(lE2E.p90)}ms` : '等待样本'}</div></div>
@@ -1016,13 +1024,14 @@
         ${Object.keys(feed.leg_stats || {}).length ? `
         <h3 style="font-size:14px;margin:14px 0 8px">分腿实盘绩效</h3>
         <div class="scroll"><table>
-          <tr><th>策略腿</th><th>已结算</th><th>胜 / 负</th><th>在途</th><th>胜率</th><th>实盘盈亏</th><th>sim50 纸面</th><th>偏差</th><th>均净成本差</th></tr>
+          <tr><th>策略腿</th><th>已结算</th><th>胜 / 负</th><th>在途</th><th>胜率</th><th>盈亏比 / PF</th><th>实盘盈亏</th><th>sim50 纸面</th><th>偏差</th><th>均净成本差</th></tr>
           ${Object.entries(feed.leg_stats).map(([ln, ls]) => `<tr>
             <td><b>${esc(ln)}</b></td>
             <td>${ls.n_settled}</td>
             <td>${ls.n_wins} / ${ls.n_losses}</td>
             <td>${ls.n_open}</td>
             <td>${ls.win_rate_pct != null ? ls.win_rate_pct + '%' : '—'}</td>
+            <td>${ls.payoff_ratio != null ? (+ls.payoff_ratio).toFixed(2) + ':1' : '—'} / ${ls.profit_factor != null ? (+ls.profit_factor).toFixed(2) : '—'}</td>
             <td>${fmtU(ls.real_pnl_u, 2)}</td>
             <td>${fmtU(ls.sim50_pnl_u, 2)}</td>
             <td>${fmtU(ls.pnl_gap_u, 3)}</td>
