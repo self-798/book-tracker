@@ -1,4 +1,4 @@
-/* PREDICT (M4a_Shrink_BBO_2c_Hold) dedicated view — exact KEEL/TIDE visual style, real time axis & sliding navStrip. */
+/* PREDICT (M4a_Shrink_BBO_2c_Hold) dedicated view — exact KEEL/TIDE style, real time axis, no dots, O(N) alignment. */
 (() => {
   const esc = x => String(x ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -64,25 +64,41 @@
   };
 
   let charts = {};
-  const LIVEV = { range: 'all', from: null, to: null, pnl: true, dd: true, paper: true };
+  const LIVEV = { range: 'all', from: null, to: null, step: 0, pnl: true, dd: true };
   const TRACKV = { range: 'all', from: null, to: null, live: true };
   try {
-    const o = JSON.parse(localStorage.getItem('pf_live_opts') || '{}');
+    const o = JSON.parse(localStorage.getItem('pf_live_opts_v2') || '{}');
     if (typeof o.pnl === 'boolean') LIVEV.pnl = o.pnl;
     if (typeof o.dd === 'boolean') LIVEV.dd = o.dd;
-    if (typeof o.paper === 'boolean') LIVEV.paper = o.paper;
+    if (typeof o.step === 'number') LIVEV.step = o.step;
   } catch {}
   let activeDetail = null;
   let lastFeedRef = null;
   let lastTabRef = null;
 
   function saveLiveOpts() {
-    try { localStorage.setItem('pf_live_opts', JSON.stringify({ pnl: LIVEV.pnl, dd: LIVEV.dd, paper: LIVEV.paper })); } catch {}
+    try { localStorage.setItem('pf_live_opts_v2', JSON.stringify({ pnl: LIVEV.pnl, dd: LIVEV.dd, step: LIVEV.step })); } catch {}
   }
 
   function destroyCharts() {
     Object.values(charts).forEach(c => { try { c?.destroy?.(); } catch {} });
     charts = {};
+  }
+
+  function sampleBuckets(pts, stepSec) {
+    if (!stepSec || pts.length <= 2) return pts;
+    const ms = stepSec * 1000;
+    const out = [pts[0]];
+    let curB = Math.floor(pts[0].t / ms);
+    for (let i = 1; i < pts.length; i++) {
+      const b = Math.floor(pts[i].t / ms);
+      if (b === curB && out.length > 1) out[out.length - 1] = pts[i];
+      else {
+        out.push(pts[i]);
+        curB = b;
+      }
+    }
+    return out;
   }
 
   function pfNavStrip(id, series, wa, wb, onSet) {
@@ -197,7 +213,7 @@
         animation: false,
         maintainAspectRatio: false,
         parsing: false,
-        normalized: true,
+        normalized: false,
         interaction: { mode: 'nearest', axis: 'x', intersect: false },
         plugins: {
           legend: { display: datasets.length > 1, labels: { color: tx, boxWidth: 12 } },
@@ -267,47 +283,51 @@
   }
 
   function parseLivePts(feed) {
-    const raw = (feed.live_curve?.points || []).filter(p => p && Number.isFinite(Date.parse(p[0])));
-    const isPerTrade = feed.live_curve?.mode === 'per_trade';
-    const cap0 = +(feed.initial_capital_usd || 300);
-    const pts = raw.map(p => {
+    const raw = (feed?.live_curve?.points || []).filter(p => p && Number.isFinite(Date.parse(p[0])));
+    const mode = feed?.live_curve?.mode || '';
+    const isSettled = mode === 'per_15m_round' || mode === 'per_trade';
+    const cap0 = +(feed?.initial_capital_usd || 300);
+    const pts = [];
+    for (const p of raw) {
       const t = Date.parse(p[0]);
-      if (isPerTrade) {
-        return {
-          t,
-          eq: +p[1],
-          nav: +p[2],
-          pnl: +p[3],
-          tpnl: +(p[4] || 0),
-          outcome: p[5] || '',
-          side: p[6] || '',
-          mstart: p[7],
-          idx: p[8] ?? 0,
-          simNav: p[9] != null ? +p[9] : +p[2],
-          simPnl: p[10] != null ? +p[10] : +p[3],
-          simTpnl: p[11] != null ? +p[11] : +(p[4] || 0),
-        };
-      }
-      return {
+      const obj = isSettled ? {
+        t,
+        eq: +p[1],
+        nav: +p[2],
+        pnl: +p[3],
+        tpnl: +(p[4] || 0),
+        outcome: p[5] || '',
+        side: p[6] || '',
+        mstart: p[7],
+        idx: p[8] ?? 0,
+        simNav: p[9] != null ? +p[9] : +p[2],
+        simPnl: p[10] != null ? +p[10] : +p[3],
+        simTpnl: p[11] != null ? +p[11] : +(p[4] || 0),
+        roundN: p[12] != null ? +p[12] : 1,
+      } : {
         t, eq: +p[1], nav: +p[4], pnl: +p[5], tpnl: 0, outcome: '', side: '', mstart: null, idx: 0,
-        simNav: +p[4], simPnl: +p[5], simTpnl: 0,
+        simNav: +p[4], simPnl: +p[5], simTpnl: 0, roundN: 1,
       };
-    });
+      // Deduplicate identical timestamps (keep latest) to keep Chart.js strictly monotonic
+      if (pts.length && obj.t === pts[pts.length - 1].t) pts[pts.length - 1] = obj;
+      else pts.push(obj);
+    }
+    pts.sort((a, b) => a.t - b.t);
     let pkNav = -Infinity, pkEq = -Infinity;
-    pts.forEach(p => {
+    for (const p of pts) {
       pkNav = Math.max(pkNav, p.nav);
       pkEq = Math.max(pkEq, p.eq);
       p.ddPct = pkNav > 0 ? (p.nav / pkNav - 1) * 100 : 0;
       p.ddU = p.eq - pkEq;
       p.ddFixedPct = cap0 > 0 ? (p.eq - pkEq) / cap0 * 100 : 0;
-    });
+    }
     return pts;
   }
 
   function buildTrackSeries(feed) {
-    const paperRaw = (feed.model_ref?.paper_m4a_hold_series || []).map(p => ({ t: +p[0] * 1000, nav: +p[1] })).filter(p => Number.isFinite(p.t) && Number.isFinite(p.nav));
+    const src = feed.paper_continuous?.length ? feed.paper_continuous : (feed.model_ref?.paper_m4a_hold_series || []);
+    const paperRaw = src.map(p => ({ t: +p[0] * 1000, nav: +p[1] })).filter(p => Number.isFinite(p.t) && Number.isFinite(p.nav)).sort((a, b) => a.t - b.t);
     const livePts = parseLivePts(feed);
-    // Anchor live curve onto the paper curve's level at the first trade time so both are directly comparable visually
     let liveOnPaper = [];
     if (livePts.length) {
       let baseNav = 1.0;
@@ -330,12 +350,12 @@
     const ddCanvas = document.getElementById('pf-track-dd');
     if (!canvas) return;
     const { paperRaw, liveOnPaper } = buildTrackSeries(feed);
-    const allPts = [
-      ...paperRaw.map(p => [p.t, p.nav]),
-      ...liveOnPaper.map(p => [p.t, p.trackNav]),
-    ].sort((a, b) => a[0] - b[0]);
-    if (!allPts.length) return;
-    const first = allPts[0][0], last = allPts[allPts.length - 1][0];
+    const allTimes = [
+      ...(paperRaw.length ? [paperRaw[0].t, paperRaw[paperRaw.length - 1].t] : []),
+      ...(liveOnPaper.length ? [liveOnPaper[0].t, liveOnPaper[liveOnPaper.length - 1].t] : []),
+    ];
+    if (!allTimes.length) return;
+    const first = Math.min(...allTimes), last = Math.max(...allTimes);
     const now = Date.now();
     const preset = TRACKV.range && { '1d': now - 864e5, '1w': now - 7 * 864e5, all: first }[TRACKV.range];
     const wa = Math.max(first, TRACKV.range ? preset : (TRACKV.from ?? first));
@@ -357,13 +377,12 @@
     }
     if (TRACKV.live && lWin.length) {
       datasets.push({
-        label: '实盘（按单结算，锚定第一单起）',
+        label: '实盘（15m 结算，衔接第一单起）',
         data: lWin.map(p => ({ x: p.t, y: p.trackNav })),
         borderColor: cssVar('--long') || '#1baf7a',
-        backgroundColor: cssVar('--long') || '#1baf7a',
-        borderWidth: 2.2,
-        pointRadius: lWin.length <= 40 ? 3 : 0,
-        pointHoverRadius: 5,
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
       });
     }
 
@@ -374,13 +393,12 @@
         const isLive = c.datasetIndex === 1 || (datasets.length === 1 && datasets[0].label.startsWith('实盘'));
         if (isLive && lWin[c.dataIndex]) {
           const p = lWin[c.dataIndex];
-          return `实盘 #${p.idx} ${p.outcome || '起点'} · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
+          return `实盘 R${p.idx} ${p.outcome || '起点'} · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
         }
         return `纸面净值 ${(+c.parsed.y).toFixed(4)}`;
       },
     });
 
-    // Paper drawdown within window
     let pk = -Infinity;
     const ddData = paperRaw.filter(p => p.t >= xMin && p.t <= xMax).map(p => {
       pk = Math.max(pk, p.nav);
@@ -394,6 +412,7 @@
       fill: 'origin',
       borderWidth: 1.5,
       pointRadius: 0,
+      pointHoverRadius: 4,
     }], xMin, xMax, { yMax: 0, yTicks: 4, yTick: v => (+v).toFixed(1) + '%', tooltipFmt: c => `回撤 ${(+c.parsed.y).toFixed(2)}%` });
 
     pfNavStrip('pf-trackstrip', paperRaw.map(p => [p.t, p.nav]), wa, wb, (a2, b2) => {
@@ -406,7 +425,7 @@
     const meta = document.getElementById('pf-track-meta');
     if (meta && paperRaw.length) {
       meta.textContent = `区间：${bjFull(xMin)} → ${bjFull(xMax)}（北京时间）· 纸面最新 ${paperRaw.at(-1).nav.toFixed(4)}` +
-        (liveOnPaper.length ? ` · 实盘 ${liveOnPaper.length - 1} 单（独立单位净值 ${liveOnPaper.at(-1).nav.toFixed(4)}）` : '');
+        (liveOnPaper.length ? ` · 实盘 ${liveOnPaper.length - 1} 场（独立单位净值 ${liveOnPaper.at(-1).nav.toFixed(4)}）` : '');
     }
   }
 
@@ -478,9 +497,9 @@
     const evs = [
       ...fills.map(f => ({
         t: f.t_utc,
-        kind: f.outcome === 'WIN' ? '结算 WIN' : f.outcome === 'LOSS' ? '结算 LOSS' : '实盘成交',
-        badge: f.outcome === 'LOSS' ? 'r' : 'g',
-        msg: `${f.side} ${fmtNum(f.real_usdt, 2)}U @ ${fmtNum(f.real_px, 3)}（净 ${fmtNum(f.real_net_cost, 4)} · vs sim50 ${fmtC(f.diff_net_vs_sim50_dec_c, 2)}）· ${f.trade_pnl_u != null ? fmtU(f.trade_pnl_u, 2) : '待结算'} · ${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}`,
+        kind: f.outcome === 'WIN' ? '结算 WIN' : f.outcome === 'LOSS' ? '结算 LOSS' : (f.outcome || f.status || '成交'),
+        badge: f.outcome === 'LOSS' ? 'r' : (f.outcome === 'WIN' ? 'g' : ''),
+        msg: `${f.side} ${fmtNum(f.real_usdt, 2)}U @ ${fmtNum(f.real_px, 3)}（净 ${fmtNum(f.real_net_cost, 4)} · vs sim50 ${fmtC(f.diff_net_vs_sim50_dec_c, 2)}）· ${f.trade_pnl_u != null ? fmtU(f.trade_pnl_u, 2) : esc(f.status || '待结算')} · ${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}`,
       })),
       ...redeems.map(r => ({
         t: r.t,
@@ -502,7 +521,7 @@
         <div class="tiles" style="margin:0">
           <div class="tile"><div class="k">钱包余额 / 总权益</div><div class="v">${equity.toFixed(2)}U</div><div class="n">可用 ${freeUsdt.toFixed(2)}U · 在途 ${posVal.toFixed(2)}U</div></div>
           <div class="tile"><div class="k">实盘单位净值（第一单起）</div><div class="v">${nav.toFixed(4)}</div><div class="n">${fmtU(pnlSince)}（${fmtPct((nav - 1) * 100, 2)} · 本金 ${cap0.toFixed(0)}U）</div></div>
-          <div class="tile"><div class="k">已结算胜率</div><div class="v">${cs.n_settled ? `${cs.win_rate_pct}%` : '—'}</div><div class="n">${esc(winTxt)} · 在途 ${cs.n_open ?? (pf.activePositionsCount ?? 0)} 笔</div></div>
+          <div class="tile"><div class="k">已结算胜率</div><div class="v">${cs.n_settled ? `${cs.win_rate_pct}%` : '—'}</div><div class="n">${esc(winTxt)} · ${cs.n_rounds ?? 0} 场</div></div>
           <div class="tile"><div class="k">总回测偏差（实盘 − 纸面）</div><div class="v">${gapU != null ? fmtU(gapU, 3) : '—'}</div><div class="n">净成本均差 ${dev.mean_diff_net_c != null ? fmtC(dev.mean_diff_net_c, 2) : '—'} · 拒单 ${dev.n_quote_rejected ?? 0}</div></div>
           <div class="tile"><div class="k">汇总 ms 延迟（E2E / 下单）</div><div class="v">${e2eP50 != null ? Math.round(e2eP50) + 'ms' : (ackP50 != null ? Math.round(ackP50) + 'ms' : '—')}</div><div class="n">信号→确认 p50 ${ackP50 != null ? Math.round(ackP50) + 'ms' : '—'}（基准 1000ms）</div></div>
           <div class="tile"><div class="k">今日盈亏</div><div class="v">${fmtU(dayPnl)}</div><div class="n">日止损 −${dailyStop}U</div></div>
@@ -519,8 +538,8 @@
           </div>
         </div>
         <div class="legend" style="margin-bottom:6px">
-          <span><i style="background:var(--paper)"></i>真实 L2 纸面（M4a_Hold，IOC 5U）</span>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起按单结算衔接）</label>
+          <span><i style="background:var(--paper)"></i>真实 L2 纸面（M4a_Hold，IOC 5U，12-20 起）</span>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起，15m 场次结算衔接）</label>
         </div>
         <div class="sub" id="pf-track-meta" style="margin-bottom:6px"></div>
         <div class="chart"><canvas id="pf-track-plot"></canvas></div>
@@ -588,30 +607,9 @@
     if (lf && document.activeElement !== lf) lf.value = toLocalBJ(xMin);
     if (lt && document.activeElement !== lt) lt.value = toLocalBJ(xMax);
 
-    const P = pts.filter(p => p.t >= xMin && p.t <= xMax);
-    const showP = P.length ? P : [pts[pts.length - 1]];
-    const navDatasets = [
-      {
-        label: '实盘单位净值（按单结算）',
-        data: showP.map(p => ({ x: p.t, y: p.nav })),
-        borderColor: cssVar('--long') || '#1baf7a',
-        backgroundColor: cssVar('--long') || '#1baf7a',
-        borderWidth: 2.2,
-        pointRadius: showP.length <= 60 ? 3.5 : 1.5,
-        pointHoverRadius: 5,
-      },
-    ];
-    if (LIVEV.paper) {
-      navDatasets.push({
-        label: '同窗纸面（50% L2 模拟）',
-        data: showP.map(p => ({ x: p.t, y: p.simNav })),
-        borderColor: cssVar('--paper') || '#eb6834',
-        borderDash: [5, 4],
-        borderWidth: 1.8,
-        pointRadius: showP.length <= 60 ? 2.5 : 0,
-        pointHoverRadius: 4,
-      });
-    }
+    const Pwin = pts.filter(p => p.t >= xMin && p.t <= xMax);
+    const showP = sampleBuckets(Pwin.length ? Pwin : [pts[pts.length - 1]], LIVEV.step);
+
     const pnlBox = document.getElementById('pf-livepnl-box');
     const ddBox = document.getElementById('pf-livedd-box');
     if (pnlBox) pnlBox.style.display = LIVEV.pnl ? '' : 'none';
@@ -620,60 +618,58 @@
     charts.liveNav && charts.liveNav.destroy();
     charts.livePnl && charts.livePnl.destroy();
     charts.liveDd && charts.liveDd.destroy();
-    charts.liveNav = makeTimeChart(document.getElementById('pf-livenav'), navDatasets, xMin, xMax, {
+
+    const longCol = cssVar('--long') || '#1baf7a';
+    const ddCol = cssVar('--dd') || '#e34948';
+    charts.liveNav = makeTimeChart(document.getElementById('pf-livenav'), [{
+      label: '单位净值',
+      data: showP.map(p => ({ x: p.t, y: p.nav })),
+      borderColor: longCol,
+      borderWidth: 2,
+      pointRadius: 0,
+      pointHoverRadius: 4,
+    }], xMin, xMax, {
       tooltipFmt: c => {
         const p = showP[c.dataIndex];
         if (!p) return '';
-        if (c.datasetIndex === 1) return `纸面(sim50) #${p.idx} ${fmtU(p.simTpnl, 2)} → 净值 ${p.simNav.toFixed(4)}（${fmtU(p.simPnl, 2)}）`;
         return p.idx === 0
-          ? `第一单起点 · 净值 1.0000（权益 ${p.eq.toFixed(2)}U）`
-          : `实盘 #${p.idx} ${p.side} ${p.outcome} ${fmtU(p.tpnl, 2)} → 净值 ${p.nav.toFixed(4)}（权益 ${p.eq.toFixed(2)}U）`;
+          ? `起点 · 净值 1.0000（权益 ${p.eq.toFixed(2)}U）`
+          : `净值 ${p.nav.toFixed(5)}（${fmtPct((p.nav - 1) * 100, 2)}）· 权益 ${p.eq.toFixed(2)}U · 本场 ${fmtU(p.tpnl, 2)} (${p.roundN || 1}单)`;
       },
     });
     if (LIVEV.pnl) {
-      const pnlDs = [
-        {
-          label: '实盘累计盈亏',
-          data: showP.map(p => ({ x: p.t, y: p.pnl })),
-          borderColor: cssVar('--long') || '#1baf7a',
-          backgroundColor: (cssVar('--long') || '#1baf7a') + '22',
-          fill: 'origin',
-          borderWidth: 1.8,
-          pointRadius: showP.length <= 60 ? 2.5 : 0,
-        },
-      ];
-      if (LIVEV.paper) {
-        pnlDs.push({
-          label: '同窗纸面 (50% L2)',
-          data: showP.map(p => ({ x: p.t, y: p.simPnl })),
-          borderColor: cssVar('--paper') || '#eb6834',
-          borderDash: [5, 4],
-          borderWidth: 1.6,
-          pointRadius: 0,
-        });
-      }
-      charts.livePnl = makeTimeChart(document.getElementById('pf-livepnl'), pnlDs, xMin, xMax, {
+      charts.livePnl = makeTimeChart(document.getElementById('pf-livepnl'), [{
+        label: '累计盈亏',
+        data: showP.map(p => ({ x: p.t, y: p.pnl })),
+        borderColor: longCol,
+        backgroundColor: longCol + '22',
+        fill: 'origin',
+        borderWidth: 1.5,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+      }], xMin, xMax, {
         yTicks: 5,
         yTick: v => (+v).toFixed(1) + 'U',
-        tooltipFmt: c => `${c.dataset.label}: ${fmtU(c.parsed.y, 3)}`,
+        tooltipFmt: c => `累计盈亏 ${fmtU(c.parsed.y, 3)}`,
       });
     }
     if (LIVEV.dd) {
       charts.liveDd = makeTimeChart(document.getElementById('pf-livedd'), [{
-        label: '单位净值回撤 (%)',
+        label: '回撤',
         data: showP.map(p => ({ x: p.t, y: p.ddPct })),
-        borderColor: cssVar('--dd') || '#e34948',
-        backgroundColor: (cssVar('--dd') || '#e34948') + '22',
+        borderColor: ddCol,
+        backgroundColor: ddCol + '22',
         fill: 'origin',
         borderWidth: 1.5,
-        pointRadius: showP.length <= 60 ? 2.5 : 0,
+        pointRadius: 0,
+        pointHoverRadius: 4,
       }], xMin, xMax, {
         yMax: 0,
         yTicks: 4,
         yTick: v => (+v).toFixed(2) + '%',
         tooltipFmt: c => {
           const p = showP[c.dataIndex];
-          return `单位净值回撤 ${(+c.parsed.y).toFixed(3)}%（${fmtU(p?.ddU ?? 0, 2)} · 固定${cap0.toFixed(0)}U口径 ${(p?.ddFixedPct ?? 0).toFixed(2)}%）`;
+          return `回撤 ${(+c.parsed.y).toFixed(3)}%（${fmtU(p?.ddU ?? 0, 2)} · 固定${cap0.toFixed(0)}U口径 ${(p?.ddFixedPct ?? 0).toFixed(2)}%）`;
         },
       });
     }
@@ -695,8 +691,6 @@
     const fills = feed.fills || [];
     const st = feed.status || {};
     const pf = st.portfolio || {};
-    const pts = parseLivePts(feed);
-    const lastPt = pts.at(-1);
     const settleBadge = f => {
       if (f.outcome === 'WIN') return `<span class="badge g">WIN ${fmtU(f.trade_pnl_u, 2)}</span>`;
       if (f.outcome === 'LOSS') return `<span class="badge r">LOSS ${fmtU(f.trade_pnl_u, 2)}</span>`;
@@ -735,32 +729,37 @@
           </div>
         </div>
         <div class="row tctl">
+          <div class="seg" id="pf-lstep" aria-label="采样间隔">
+            <button type="button" data-s="0" class="${LIVEV.step === 0 ? 'on' : ''}">原始</button>
+            <button type="button" data-s="3600" class="${LIVEV.step === 3600 ? 'on' : ''}">1 小时</button>
+            <button type="button" data-s="14400" class="${LIVEV.step === 14400 ? 'on' : ''}">4 小时</button>
+            <button type="button" data-s="86400" class="${LIVEV.step === 86400 ? 'on' : ''}">1 天</button>
+          </div>
           <div class="tdates">
             <label>起 <input type="datetime-local" id="pf-lfrom" step="60"></label>
             <label>止 <input type="datetime-local" id="pf-lto" step="60"></label>
             <span class="sub">北京时间</span>
             <button id="pf-lreset" class="lnk" type="button">重置</button>
           </div>
-          <div class="tdates">
-            <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-pnl" ${LIVEV.pnl ? 'checked' : ''}> U 盈亏</label>
-            <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-dd" ${LIVEV.dd ? 'checked' : ''}> 回撤</label>
-            <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-paper" ${LIVEV.paper ? 'checked' : ''}> 同窗纸面 (50% L2)</label>
-          </div>
         </div>
-        <div class="sub">第一单 ${bjFull(cs.first_fill_utc || feed.go_live_utc)} · 已结算 ${cs.n_settled ?? 0} 笔（${cs.n_wins ?? 0}胜${cs.n_losses ?? 0}负${cs.win_rate_pct != null ? ' · 胜率 ' + cs.win_rate_pct + '%' : ''}）· 单位净值 ${fmtNum(cs.nav ?? 1, 4)}（${fmtPct(((cs.nav ?? 1) - 1) * 100, 2)}）· 累计 ${fmtU(cs.pnl_u ?? 0)} · 净值最大回撤 ${fmtPct(cs.mdd_unit_pct ?? 0, 2)}（${fmtU(cs.mdd_fixed_u ?? 0)}）</div>
-        <div class="sub" style="margin:10px 0 4px">单位净值（横轴为时间，从第一单起，每单结算更新一次；基金份额算法，出入金按当时净值申赎）</div>
+        <div class="tdates" style="margin:-2px 0 8px">
+          <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-pnl" ${LIVEV.pnl ? 'checked' : ''}> U 盈亏</label>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-lshow-dd" ${LIVEV.dd ? 'checked' : ''}> 回撤</label>
+        </div>
+        <div class="sub">上线 ${bjFull(cs.first_fill_utc || feed.go_live_utc)} · 已结算 ${cs.n_rounds ?? 0} 场（${cs.n_settled ?? 0} 单，${cs.n_wins ?? 0}胜${cs.n_losses ?? 0}负${cs.win_rate_pct != null ? ' · 胜率 ' + cs.win_rate_pct + '%' : ''}）· 单位净值 ${fmtNum(cs.nav ?? 1, 4)}（${fmtPct(((cs.nav ?? 1) - 1) * 100, 2)}）· 累计 ${fmtU(cs.pnl_u ?? 0)} · 净值最大回撤 ${fmtPct(cs.mdd_unit_pct ?? 0, 2)} · 权益 ${wEq.toFixed(2)}U</div>
+        <div class="sub" style="margin:10px 0 4px">单位净值（基金算法：出入金按当时净值申购或赎回份额，净值不受影响）</div>
         <div class="chart"><canvas id="pf-livenav"></canvas></div>
-        <div id="pf-livepnl-box"><div class="sub" style="margin:10px 0 4px">累计盈亏（U，第一单以来：实盘 vs 同窗 50% L2 纸面）</div>
+        <div id="pf-livepnl-box"><div class="sub" style="margin:10px 0 4px">累计盈亏（U，上线以来）</div>
         <div class="chart small"><canvas id="pf-livepnl"></canvas></div></div>
-        <div id="pf-livedd-box"><div class="sub" style="margin:10px 0 4px">回撤（单位净值相对第一单以来最高点；提示框内为对应 U 与固定本金回撤）</div>
+        <div id="pf-livedd-box"><div class="sub" style="margin:10px 0 4px">回撤（单位净值相对上线以来最高点；提示框内为对应 U）</div>
         <div class="chart small"><canvas id="pf-livedd"></canvas></div></div>
         <div class="sub" style="margin:10px 0 4px">拖动选择区间：拖窗口中间平移，拖两边改起点 / 终点，空白处按住拖一段重新框选</div>
         <div style="position:relative;height:52px;touch-action:none"><canvas id="pf-livestrip"></canvas></div>
-        <div class="note">横轴为真实北京时间。绿线 = 实盘每笔结算后的基金单位净值（${lastPt ? lastPt.eq.toFixed(2) + 'U' : '—'}），橙虚线 = 同起点、同成交信号的 50% L2 模拟纸面净值（${fmtNum(cs.sim_nav ?? 1, 4)}）。</div>
+        <div class="note">每 15 分钟场次到期结算更新一次（从第一单开始，同一场次内多笔订单合并为该场结算点，避免盘中估值噪点与重复时间戳）。与纸面模型的对比见"概览"的"跟踪以来"图。时间为北京时间。</div>
       </div>
 
       <div class="card">
-        <div class="row"><h2 style="margin:0">实盘账户（币安预测市场 BSC 钱包）</h2><span class="sub">更新于 ${bjFull(wObs)}（${wAgeMin} 分钟前）· 首单自 ${bjFull(w.live_since_utc || feed.go_live_utc)} 起</span></div>
+        <div class="row"><h2 style="margin:0">实盘账户（币安预测市场 BSC 钱包）</h2><span class="sub">更新于 ${bjFull(wObs)}（${wAgeMin} 分钟前）· 实盘自 ${bjFull(w.live_since_utc || feed.go_live_utc)} 起</span></div>
         <div class="tiles" style="margin:0">
           <div class="tile"><div class="k">钱包余额</div><div class="v">${wBal.toFixed(2)}U</div><div class="n">可用 ${wBal.toFixed(2)}U · BNB ${(+w.free_bnb || 0).toFixed(4)}</div></div>
           <div class="tile"><div class="k">账户权益</div><div class="v">${wEq.toFixed(2)}U</div><div class="n">在途估值 ${wPos.toFixed(2)}U（成本 ${wCost.toFixed(2)}U）</div></div>
@@ -793,7 +792,7 @@
           <div class="tile"><div class="k">延迟漂移 / 到达撮合差</div><div class="v">${dev.mean_drift_c != null ? fmtC(dev.mean_drift_c, 2) : '—'}</div><div class="n">arr_err ${fmtC(dev.mean_arr_err_c, 2)} · vs Quote ${fmtC(dev.mean_vs_quote_c, 2)}</div></div>
           <div class="tile"><div class="k">报价护栏拒单追踪</div><div class="v">${dev.n_quote_rejected ?? 0} 次</div><div class="n">避损 ${dev.quote_reject_lost ?? 0} 场 · 错失 ${dev.quote_reject_won ?? 0} 场</div></div>
         </div>
-        <div class="note">净成本差/盈亏偏差以负滑点（如 −0.14¢）或正净利差（如 +0.06U）代表实盘优于 50% L2 模拟假设。</div>
+        <div class="note">净成本差/盈亏偏差以负滑点或正净利差代表实盘优于 50% L2 模拟假设。</div>
       </div>
 
       <div class="card">
@@ -826,6 +825,13 @@
         drawLiveChartsOnly(feed);
       };
     });
+    el.querySelectorAll('#pf-lstep button').forEach(b => {
+      b.onclick = () => {
+        LIVEV.step = +b.dataset.s; saveLiveOpts();
+        el.querySelectorAll('#pf-lstep button').forEach(x => x.classList.toggle('on', x === b));
+        drawLiveChartsOnly(feed);
+      };
+    });
     const onDate = () => {
       LIVEV.from = fromLocalBJ(el.querySelector('#pf-lfrom').value);
       LIVEV.to = fromLocalBJ(el.querySelector('#pf-lto').value);
@@ -836,13 +842,13 @@
     el.querySelector('#pf-lfrom').onchange = onDate;
     el.querySelector('#pf-lto').onchange = onDate;
     el.querySelector('#pf-lreset').onclick = () => {
-      LIVEV.range = 'all'; LIVEV.from = LIVEV.to = null;
+      LIVEV.step = 0; LIVEV.range = 'all'; LIVEV.from = LIVEV.to = null; saveLiveOpts();
+      el.querySelectorAll('#pf-lstep button').forEach(x => x.classList.toggle('on', x.dataset.s === '0'));
       el.querySelectorAll('#pf-lrange button').forEach(x => x.classList.toggle('on', x.dataset.l === 'all'));
       drawLiveChartsOnly(feed);
     };
     el.querySelector('#pf-lshow-pnl').onchange = e => { LIVEV.pnl = e.target.checked; saveLiveOpts(); drawLiveChartsOnly(feed); };
     el.querySelector('#pf-lshow-dd').onchange = e => { LIVEV.dd = e.target.checked; saveLiveOpts(); drawLiveChartsOnly(feed); };
-    el.querySelector('#pf-lshow-paper').onchange = e => { LIVEV.paper = e.target.checked; saveLiveOpts(); drawLiveChartsOnly(feed); };
     drawLiveChartsOnly(feed);
   }
 
@@ -908,7 +914,7 @@
       charts.bt = makeLineChart(
         el.querySelector('#pf-bt-plot'),
         bd.map(r => r[2] || dayLabel(r[0])),
-        [{ label: 'M4a_Hold 固定名义净值', data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2, pointRadius: 0 }],
+        [{ label: 'M4a_Hold 固定名义净值', data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 }],
         { tooltipFmt: c => `净值 ${(+c.raw).toFixed(4)}（${bd[c.dataIndex][4]} · ${fmtU(bd[c.dataIndex][5], 2)}）` }
       );
     }
@@ -1022,7 +1028,8 @@
   }
 
   window.addEventListener('resize', () => {
-    if (!lastFeedRef) return;
+    const app = document.getElementById('pf-app');
+    if (!app || app.hidden || !lastFeedRef) return;
     if (lastTabRef === 'live') drawLiveChartsOnly(lastFeedRef);
     else if (lastTabRef === 'overview') drawOverviewTrack(lastFeedRef);
   });
@@ -1073,16 +1080,26 @@
         age_s: age,
       };
     },
-    equityAt(feed, tsMs) {
+    /* Single O(N_acct + N_pf) two-pointer alignment — prevents drawAcctCharts() freeze */
+    alignSeries(feed, acctPoints) {
       const pts = parseLivePts(feed);
-      if (!pts.length) return { eq: 0, pnl: 0, active: false };
-      if (tsMs < pts[0].t) return { eq: 0, pnl: 0, active: false };
-      let cur = pts[0];
-      for (const p of pts) {
-        if (p.t <= tsMs) cur = p;
-        else break;
+      const out = new Array(acctPoints.length);
+      if (!pts.length) {
+        for (let i = 0; i < acctPoints.length; i++) out[i] = { eq: 0, pnl: 0, active: false };
+        return out;
       }
-      return { eq: cur.eq, pnl: cur.pnl, active: true };
+      const t0 = pts[0].t;
+      let j = 0;
+      for (let i = 0; i < acctPoints.length; i++) {
+        const ts = acctPoints[i][0];
+        if (ts < t0) {
+          out[i] = { eq: 0, pnl: 0, active: false };
+          continue;
+        }
+        while (j + 1 < pts.length && pts[j + 1].t <= ts) j++;
+        out[i] = { eq: pts[j].eq, pnl: pts[j].pnl, active: true };
+      }
+      return out;
     },
   };
 })();

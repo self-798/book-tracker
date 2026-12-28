@@ -1782,8 +1782,8 @@ function drawAcctCharts() {
     scales: { x: { ticks: { color: tx, maxTicksLimit: 7, maxRotation: 0 }, grid: { display: false } }, y: { ticks: { color: tx, callback: v => v + 'U' }, grid: { color: grid } } } };
   charts.acctbal && charts.acctbal.destroy(); charts.acctpnl && charts.acctpnl.destroy();
   const t2on = S.some(p => p[3] !== 0), p0 = S[0];
-  const pfOn = !!(PF_FEED?.live_curve?.points?.length && window.PFView?.equityAt);
-  const pfMap = pfOn ? S.map(p => window.PFView.equityAt(PF_FEED, p[0])) : null;
+  const pfOn = !!(PF_FEED?.live_curve?.points?.length && window.PFView?.alignSeries);
+  const pfMap = pfOn ? window.PFView.alignSeries(PF_FEED, S) : null;
   const pf0 = pfMap ? pfMap[0].pnl : 0;
   charts.acctbal = new Chart($('#acctbal'), { type: 'line', data: { labels, datasets: [
       { label: pfOn ? '全账户合计（含 PREDICT）' : '账户权益（合计）', data: S.map((p, i) => p[1] + (pfMap ? pfMap[i].eq : 0)), borderColor: css('--long'), borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 },
@@ -2092,7 +2092,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 43;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 44;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
@@ -2150,7 +2150,7 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
-<script src="pf-view.js?v=43" defer></script>
-<script src="public-nav.js?v=43" defer></script>
+<script src="pf-view.js?v=44" defer></script>
+<script src="public-nav.js?v=44" defer></script>
 </body>
 </html>
