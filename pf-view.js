@@ -6,6 +6,23 @@
   const fmtNum = (v, d = 2) => (v == null || !Number.isFinite(+v)) ? '—' : (+v).toFixed(d);
   const fmtPct = (v, d = 2) => (v == null || !Number.isFinite(+v)) ? '—' : ((+v >= 0 ? '+' : '') + (+v).toFixed(d) + '%');
   const fmtC = (v, d = 2) => (v == null || !Number.isFinite(+v)) ? '—' : ((+v >= 0 ? '+' : '') + (+v).toFixed(d) + '¢');
+  function bookView(m) {
+    const q = m.book_status || m.bbo || {};
+    const state = q.state || (m.bbo ? 'two_sided' : 'waiting');
+    const price = x => Number.isFinite(x) ? x.toFixed(2) : '—';
+    const labels = {
+      two_sided: price(q.bid) + ' / ' + price(q.ask),
+      ask_only: '仅卖 ' + price(q.ask),
+      bid_only: '仅买 ' + price(q.bid),
+      empty: '空簿', crossed: '报价交叉', waiting: '等待首帧'
+    };
+    const age = q.age_ms;
+    const stale = Number.isFinite(age) && (age > 5000 || age < 0);
+    const color = stale || state === 'crossed' || state === 'waiting' ? 'r'
+      : state === 'two_sided' ? 'g' : 'y';
+    const text = (stale ? '延迟 · ' : '') + (labels[state] || '状态未知');
+    return { text, color, age: Number.isFinite(age) ? age + 'ms' : '—' };
+  }
   const fmtAge = s => s == null || !Number.isFinite(s) ? '—' : (s < 120 ? s + ' 秒前' : s < 7200 ? Math.round(s / 60) + ' 分钟前' : Math.round(s / 3600) + ' 小时前');
   const bjFull = ms => {
     const t = typeof ms === 'number' ? ms : Date.parse(ms || '');
@@ -636,8 +653,7 @@
     const fills = feed.fills || [];
     const redeems = feed.redeems || [];
     const isLive = st.mode === 'LIVE';
-    const bbo15Age = m15.bbo?.age_ms;
-    const bbo5Age = m5.bbo?.age_ms;
+    const q15 = bookView(m15), q5 = bookView(m5);
     const spotAge = st.last_spot_age_ms;
     const errCount = Object.keys(st.errors || {}).length;
     const winTxt = cs.n_settled ? `${cs.n_wins}/${cs.n_settled}（${cs.win_rate_pct}%）` : '暂无已结算';
@@ -659,12 +675,10 @@
         `服务器：${feed.server || 'Seoul'} · 最近心跳 ${bjTime(st.t)}（北京）· 运行 ${Math.round((st.uptime_s || 0) / 60)} 分钟`],
       ['实盘开关', isLive ? 'g' : 'y', isLive ? (legsCfg.length > 1 ? `LIVE 双腿` : 'LIVE 实盘') : 'SHADOW 影子',
         `${legSummaryTxt} · exec=${st.exec_mode || '—'} · live_approved=${st.live_approved ? '是' : '否'}`],
-      ['15m 盘口流', bbo15Age == null ? 'r' : bbo15Age <= 5000 ? 'g' : 'y',
-        bbo15Age == null ? '无盘口' : `${m15.bbo.bid.toFixed(2)} / ${m15.bbo.ask.toFixed(2)}`,
-        `15m 场次 ${m15.start || '—'} · K15=${m15.k ?? '—'} · 年龄 ${bbo15Age ?? '—'}ms`],
-      ['5m 盘口流', bbo5Age == null ? 'y' : bbo5Age <= 5000 ? 'g' : 'y',
-        bbo5Age == null ? '无双边' : `${m5.bbo.bid.toFixed(2)} / ${m5.bbo.ask.toFixed(2)}`,
-        `5m 场次 ${m5.start || '—'} · K5=${m5.k ?? '—'} · 年龄 ${bbo5Age ?? '—'}ms`],
+      ['15m 盘口流', q15.color, q15.text,
+        `15m 场次 ${m15.start || '—'} · K15=${m15.k ?? '—'} · 快照时盘口年龄 ${q15.age}${m15.bbo ? '' : ' · 无有效双边报价，暂停该时点交易'}`],
+      ['5m 盘口流', q5.color, q5.text,
+        `5m 场次 ${m5.start || '—'} · K5=${m5.k ?? '—'} · 快照时盘口年龄 ${q5.age}`],
       ['币安现货流', spotAge == null ? 'r' : spotAge <= 90000 ? 'g' : 'y',
         spotAge == null ? '无数据' : `${st.spot_bars || 0} 根 1m`,
         `最近 1m 收盘到达 ${spotAge != null ? (spotAge / 1000).toFixed(1) + 's 前' : '—'}`],
@@ -757,8 +771,8 @@
           <div><span>BTC 现价 (S)</span><b>${sVal ? (+sVal).toFixed(2) : '—'}</b></div>
           <div><span>15m 起价 (K15)</span><b>${k15 ? (+k15).toFixed(2) : '—'} ${d15bp != null ? `(${d15bp >= 0 ? '+' : ''}${d15bp.toFixed(1)}bp)` : ''}</b></div>
           <div><span>5m 起价 (K5)</span><b>${k5 ? (+k5).toFixed(2) : '—'} ${d5bp != null ? `(${d5bp >= 0 ? '+' : ''}${d5bp.toFixed(1)}bp)` : ''}</b></div>
-          <div><span>15m 盘口 (Up)</span><b>${m15.bbo ? `${m15.bbo.bid.toFixed(2)} / ${m15.bbo.ask.toFixed(2)}` : '—'}</b></div>
-          <div><span>5m 盘口 (Up)</span><b>${m5.bbo ? `${m5.bbo.bid.toFixed(2)} / ${m5.bbo.ask.toFixed(2)}` : '—'}</b></div>
+          <div><span>15m 盘口 (Up)</span><b>${esc(q15.text)}</b></div>
+          <div><span>5m 盘口 (Up)</span><b>${esc(q5.text)}</b></div>
           <div><span>最新决策时间</span><b>${lastDec.t ? bjTime(lastDec.t) : '—'} (m=${lastDec.m ?? '—'} · lag ${lastDec.lag_ms ?? '—'}ms)</b></div>
           <div><span>V0_M4a_Hold（M1/M4a）</span><b>${v0Dec.m1_up != null ? (+v0Dec.m1_up).toFixed(3) : '—'} / ${v0Dec.m4a_up != null ? (+v0Dec.m4a_up).toFixed(3) : '—'} · edge ${v0Dec.edge != null ? fmtC(v0Dec.edge * 100, 2) : '—'}${v0Dec.triggered ? ' (触发)' : ''}</b></div>
           ${a2Dec ? `<div><span>A2_M1_Hold（M1/base/传导）</span><b>${a2Dec.m1_up != null ? (+a2Dec.m1_up).toFixed(3) : '—'} / ${a2Dec.base_h != null ? (+a2Dec.base_h).toFixed(3) : '—'} · ${a2Dec.req_trans_ok === true ? '传导✓' : a2Dec.req_trans_ok === false ? '传导✗' : esc(reasonLabels[a2Dec.skip] || '—')} · edge ${a2Dec.edge != null ? fmtC(a2Dec.edge * 100, 2) : '—'}${a2Dec.triggered ? ' (触发)' : ''}</b></div>` : `<div><span>edge vs 2¢ 门槛</span><b>${lastDec.edge != null ? fmtC(lastDec.edge * 100, 2) : '—'} · ${lastDec.triggered ? '已触发下单' : esc(reasonLabels[lastDec.reason] || lastDec.reason || (lastDec.edge != null && lastDec.edge < 0.02 ? 'edge 不足 2¢' : '未触发'))}</b></div>`}
