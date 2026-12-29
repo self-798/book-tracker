@@ -6,7 +6,8 @@
   const fmtNum = (v, d = 2) => (v == null || !Number.isFinite(+v)) ? '—' : (+v).toFixed(d);
   const fmtPct = (v, d = 2) => (v == null || !Number.isFinite(+v)) ? '—' : ((+v >= 0 ? '+' : '') + (+v).toFixed(d) + '%');
   const fmtC = (v, d = 2) => (v == null || !Number.isFinite(+v)) ? '—' : ((+v >= 0 ? '+' : '') + (+v).toFixed(d) + '¢');
-  function bookView(m) {
+  // Frame age is measured at the server heartbeat. Client time only expires snapshots.
+  function bookView(m, minutes, heartbeat, now) {
     const q = m.book_status || m.bbo || {};
     const state = q.state || (m.bbo ? 'two_sided' : 'waiting');
     const price = x => Number.isFinite(x) ? x.toFixed(2) : '—';
@@ -17,11 +18,47 @@
       empty: '空簿', crossed: '报价交叉', waiting: '等待首帧'
     };
     const age = q.age_ms;
-    const stale = Number.isFinite(age) && (age > 5000 || age < 0);
-    const color = stale || state === 'crossed' || state === 'waiting' ? 'r'
-      : state === 'two_sided' ? 'g' : 'y';
-    const text = (stale ? '延迟 · ' : '') + (labels[state] || '状态未知');
-    return { text, color, age: Number.isFinite(age) ? age + 'ms' : '—' };
+    const since = now - Number(m.start);
+    const lag = now - Date.parse(heartbeat || '') / 1000;
+    const result = (color, text, note) => ({color, text, note});
+    if (!Number.isFinite(lag) || lag > 120 || lag < -30)
+      return result('r', '快照过期', '请检查首尔心跳和设备时间');
+    if (Number.isFinite(since) && since >= minutes * 60)
+      return result('n', '已换场', '上一场已到期，等待新场次快照');
+    if (!Number.isFinite(since) || since < 0 || state === 'waiting')
+      return result('y', '等待首帧', '尚未收到本场报价');
+    if (!Number.isFinite(age) || age < 0 || age > 3000)
+      return result('r', '报价过期', '快照时距上次报价 ' + (Number.isFinite(age) ? age + ' ms' : '未知'));
+    const label = labels[state] || '状态未知';
+    if (state === 'crossed' || state === 'empty' || !(state in labels))
+      return result('r', label, '无有效报价');
+    const fresh = '快照时距上次报价 ' + age + ' ms';
+    if (state === 'two_sided') return result('g', label, fresh + '，双边报价');
+    const late = minutes === 15 && since >= 601;
+    const reason = minutes === 5 ? '仅有单边报价' : late ? '本场决策已结束' : '决策时若仍为单边，将跳过该次交易';
+    return result(late ? 'n' : 'y', label, fresh + '，' + reason);
+  }
+
+  function bookHistory(decs) {
+    const seen = new Set();
+    let missing = 0, stale = 0;
+    for (const d of decs) {
+      if (d.start == null || d.m == null || d.m < 3 || d.m > 10) continue;
+      const key = d.start + '/' + d.m;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (d.skip === 'missing_bbo' && d.has_b15 === false) missing++;
+      if (d.skip === 'stale_bbo' && (d.age15_ms > 3000 || d.age15_ms < 0)) stale++;
+      if (seen.size === 60) break;
+    }
+    return seen.size ? '最近 ' + seen.size + ' 个决策时点，15m 缺双边跳过 ' + missing + ' 次，报价过期跳过 ' + stale + ' 次' : '暂无决策记录';
+  }
+
+  function skipLabel(d) {
+    if (d.skip !== 'missing_bbo') return '';
+    if (d.has_b15 !== false) return d.has_m5 === false ? '缺少 5m 参考价' : '缺少有效报价';
+    const side = {ask_only:'仅卖', bid_only:'仅买', waiting:'等待首帧', crossed:'报价交叉', empty:'空簿'};
+    return '15m ' + (side[d.book15?.state] || '缺双边') + '，跳过' + (d.has_m5 === false ? '，5m 无参考价' : '');
   }
   const fmtAge = s => s == null || !Number.isFinite(s) ? '—' : (s < 120 ? s + ' 秒前' : s < 7200 ? Math.round(s / 60) + ' 分钟前' : Math.round(s / 3600) + ' 小时前');
   const bjFull = ms => {
@@ -101,7 +138,9 @@
     try { localStorage.setItem('pf_live_opts_v2', JSON.stringify({ pnl: LIVEV.pnl, dd: LIVEV.dd, step: LIVEV.step })); } catch {}
   }
 
+  let bookTimer;
   function destroyCharts() {
+    clearInterval(bookTimer);
     Object.values(charts).forEach(c => { try { c?.destroy?.(); } catch {} });
     charts = {};
   }
@@ -653,7 +692,14 @@
     const fills = feed.fills || [];
     const redeems = feed.redeems || [];
     const isLive = st.mode === 'LIVE';
-    const q15 = bookView(m15), q5 = bookView(m5);
+    const snapshot = st.t || feed.generated_at_utc;
+    const history = bookHistory(decs);
+    const now = Date.now() / 1000;
+    const q15 = bookView(m15, 15, snapshot, now), q5 = bookView(m5, 5, snapshot, now);
+    const lightBook = (n, m, q) => [
+      n + 'm 盘口快照', q.color, q.text,
+      n + 'm 场次 ' + (m.start || '—') + ' · ' + q.note
+    ];
     const spotAge = st.last_spot_age_ms;
     const errCount = Object.keys(st.errors || {}).length;
     const winTxt = cs.n_settled ? `${cs.n_wins}/${cs.n_settled}（${cs.win_rate_pct}%）` : '暂无已结算';
@@ -675,10 +721,8 @@
         `服务器：${feed.server || 'Seoul'} · 最近心跳 ${bjTime(st.t)}（北京）· 运行 ${Math.round((st.uptime_s || 0) / 60)} 分钟`],
       ['实盘开关', isLive ? 'g' : 'y', isLive ? (legsCfg.length > 1 ? `LIVE 双腿` : 'LIVE 实盘') : 'SHADOW 影子',
         `${legSummaryTxt} · exec=${st.exec_mode || '—'} · live_approved=${st.live_approved ? '是' : '否'}`],
-      ['15m 盘口流', q15.color, q15.text,
-        `15m 场次 ${m15.start || '—'} · K15=${m15.k ?? '—'} · 快照时盘口年龄 ${q15.age}${m15.bbo ? '' : ' · 无有效双边报价，暂停该时点交易'}`],
-      ['5m 盘口流', q5.color, q5.text,
-        `5m 场次 ${m5.start || '—'} · K5=${m5.k ?? '—'} · 快照时盘口年龄 ${q5.age}`],
+      lightBook(15, m15, q15),
+      lightBook(5, m5, q5),
       ['币安现货流', spotAge == null ? 'r' : spotAge <= 90000 ? 'g' : 'y',
         spotAge == null ? '无数据' : `${st.spot_bars || 0} 根 1m`,
         `最近 1m 收盘到达 ${spotAge != null ? (spotAge / 1000).toFixed(1) + 's 前' : '—'}`],
@@ -698,12 +742,10 @@
     const a2Dec = latestPair.find(d => (d.leg || '').includes('A2') || (d.strategy || '').includes('A2_M1'));
 
     const sVal = lastDec.S ?? lastDec.spot_s;
-    const k15 = m15.k ?? lastDec.K15 ?? lastDec.k15;
-    const k5 = m5.k ?? lastDec.K5 ?? lastDec.k5;
-    const d15bp = (sVal && k15) ? ((sVal - k15) / k15 * 10000) : null;
-    const d5bp = (sVal && k5) ? ((sVal - k5) / k5 * 10000) : null;
-    const curMin = Math.floor((Date.now() / 1000 % 900) / 60);
-    const inWin = curMin >= 3 && curMin <= 10;
+    const k15 = m15.k;
+    const k5 = m5.k;
+    const d15bp = (lastDec.start === m15.start && sVal && k15) ? ((sVal - k15) / k15 * 10000) : null;
+    const d5bp = (Math.floor(Date.parse(lastDec.t) / 300000) * 300 === m5.start && sVal && k5) ? ((sVal - k5) / k5 * 10000) : null;
 
     const evs = [
       ...fills.map(f => ({
@@ -725,6 +767,7 @@
       <div class="card">
         <div class="row"><h2 style="margin:0">系统状态（首尔预测市场节点）</h2><span class="sub">心跳 ${bjTime(st.t)}（北京）</span></div>
         <div class="lights" id="pf-lights">${lights.map(([k, c, v], i) => `<button type="button" class="light" data-i="${i}"><span class="dot ${c}"></span><div><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div></button>`).join('')}</div>
+        <div class="note" id="pf-book-info"></div>
         <div class="note" id="pf-light-detail">${esc(activeDetail != null && lights[activeDetail] ? lights[activeDetail][3] : '点任意一项查看详情。')}</div>
       </div>
 
@@ -765,17 +808,17 @@
       </div>
 
       <div class="card">
-        <div class="row"><h2 style="margin:0">当前 15m / 5m 场次实时博弈</h2><span class="badge ${inWin ? 'g' : ''}">${inWin ? `决策窗口 m=${curMin} / 14` : `等待窗口 m=${curMin} / 14（交易 m=3..10）`}</span></div>
-        <div class="bar" style="margin:8px 0 14px"><i style="width:${Math.min(100, Math.max(4, ((curMin + 1) / 15) * 100)).toFixed(1)}%"></i></div>
+        <div class="row"><h2 style="margin:0">15m / 5m 场次快照</h2><span id="pf-phase" class="badge"></span></div>
+        <div class="bar" style="margin:8px 0 14px"><i id="pf-phase-bar"></i></div>
         <div class="kv">
-          <div><span>BTC 现价 (S)</span><b>${sVal ? (+sVal).toFixed(2) : '—'}</b></div>
-          <div><span>15m 起价 (K15)</span><b>${k15 ? (+k15).toFixed(2) : '—'} ${d15bp != null ? `(${d15bp >= 0 ? '+' : ''}${d15bp.toFixed(1)}bp)` : ''}</b></div>
-          <div><span>5m 起价 (K5)</span><b>${k5 ? (+k5).toFixed(2) : '—'} ${d5bp != null ? `(${d5bp >= 0 ? '+' : ''}${d5bp.toFixed(1)}bp)` : ''}</b></div>
-          <div><span>15m 盘口 (Up)</span><b>${esc(q15.text)}</b></div>
-          <div><span>5m 盘口 (Up)</span><b>${esc(q5.text)}</b></div>
+          <div><span>上次决策 BTC (S)</span><b>${sVal ? (+sVal).toFixed(2) : '—'}</b></div>
+          <div><span>15m 起价 (K15)</span><b id="pf-strike15">${k15 ? (+k15).toFixed(2) : '—'} ${d15bp != null ? `(${d15bp >= 0 ? '+' : ''}${d15bp.toFixed(1)}bp)` : ''}</b></div>
+          <div><span>5m 起价 (K5)</span><b id="pf-strike5">${k5 ? (+k5).toFixed(2) : '—'} ${d5bp != null ? `(${d5bp >= 0 ? '+' : ''}${d5bp.toFixed(1)}bp)` : ''}</b></div>
+          <div><span>15m 盘口 (Up)</span><b id="pf-quote15">${esc(q15.text)}</b></div>
+          <div><span>5m 盘口 (Up)</span><b id="pf-quote5">${esc(q5.text)}</b></div>
           <div><span>最新决策时间</span><b>${lastDec.t ? bjTime(lastDec.t) : '—'} (m=${lastDec.m ?? '—'} · lag ${lastDec.lag_ms ?? '—'}ms)</b></div>
           <div><span>V0_M4a_Hold（M1/M4a）</span><b>${v0Dec.m1_up != null ? (+v0Dec.m1_up).toFixed(3) : '—'} / ${v0Dec.m4a_up != null ? (+v0Dec.m4a_up).toFixed(3) : '—'} · edge ${v0Dec.edge != null ? fmtC(v0Dec.edge * 100, 2) : '—'}${v0Dec.triggered ? ' (触发)' : ''}</b></div>
-          ${a2Dec ? `<div><span>A2_M1_Hold（M1/base/传导）</span><b>${a2Dec.m1_up != null ? (+a2Dec.m1_up).toFixed(3) : '—'} / ${a2Dec.base_h != null ? (+a2Dec.base_h).toFixed(3) : '—'} · ${a2Dec.req_trans_ok === true ? '传导✓' : a2Dec.req_trans_ok === false ? '传导✗' : esc(reasonLabels[a2Dec.skip] || '—')} · edge ${a2Dec.edge != null ? fmtC(a2Dec.edge * 100, 2) : '—'}${a2Dec.triggered ? ' (触发)' : ''}</b></div>` : `<div><span>edge vs 2¢ 门槛</span><b>${lastDec.edge != null ? fmtC(lastDec.edge * 100, 2) : '—'} · ${lastDec.triggered ? '已触发下单' : esc(reasonLabels[lastDec.reason] || lastDec.reason || (lastDec.edge != null && lastDec.edge < 0.02 ? 'edge 不足 2¢' : '未触发'))}</b></div>`}
+          ${a2Dec ? `<div><span>A2_M1_Hold（M1/base/传导）</span><b>${a2Dec.m1_up != null ? (+a2Dec.m1_up).toFixed(3) : '—'} / ${a2Dec.base_h != null ? (+a2Dec.base_h).toFixed(3) : '—'} · ${a2Dec.req_trans_ok === true ? '传导✓' : a2Dec.req_trans_ok === false ? '传导✗' : esc(reasonLabels[a2Dec.skip] || '—')} · edge ${a2Dec.edge != null ? fmtC(a2Dec.edge * 100, 2) : '—'}${a2Dec.triggered ? ' (触发)' : ''}</b></div>` : `<div><span>edge vs 2¢ 门槛</span><b>${lastDec.edge != null ? fmtC(lastDec.edge * 100, 2) : '—'} · ${lastDec.triggered ? '已触发下单' : esc(skipLabel(lastDec) || reasonLabels[lastDec.skip || lastDec.reason] || lastDec.skip || lastDec.reason || (lastDec.edge != null && lastDec.edge < 0.02 ? 'edge 不足 2¢' : '未触发'))}</b></div>`}
         </div>
       </div>
 
@@ -788,6 +831,44 @@
       </div>
     `;
 
+    // Expire old market snapshots between feed polls, including after a tab resumes.
+    let lastPhase;
+    function updateBooks() {
+      const t = Date.now() / 1000;
+      const seconds = Math.floor(t % 900);
+      const minute = Math.floor(seconds / 60);
+      const phase = el.querySelector('#pf-phase');
+      phase.textContent = seconds < 180 ? '等待第 3 分钟' : seconds > 600 ? '本场决策已结束' : '决策窗口 · 第 ' + minute + ' 分钟';
+      phase.className = 'badge' + (seconds >= 180 && seconds <= 600 ? ' g' : '');
+      el.querySelector('#pf-phase-bar').style.width = (seconds / 9).toFixed(1) + '%';
+      const age = ageS(snapshot);
+      const phaseKey = [minute, seconds > 600, age == null || age > 120, age > 300, t - Date.parse(snapshot)/1000 > 120, t - Date.parse(snapshot)/1000 < -30].join('/');
+      if (phaseKey === lastPhase && !(age > 120)) return;
+      lastPhase = phaseKey;
+      for (const [i, n, m] of [[2, 15, m15], [3, 5, m5]]) {
+        const q = bookView(m, n, snapshot, t);
+        lights[i] = lightBook(n, m, q);
+        const btn = el.querySelector('#pf-lights [data-i="' + i + '"]');
+        btn.querySelector('.dot').className = 'dot ' + q.color;
+        btn.querySelector('.v').textContent = q.text;
+        el.querySelector('#pf-quote' + n).textContent = q.text;
+        const strike = el.querySelector('#pf-strike' + n);
+        strike.hidden = !(m.start <= t && t < m.start + n * 60);
+        if (activeDetail === i) el.querySelector('#pf-light-detail').textContent = lights[i][3];
+        if (n === 15) {
+          el.querySelector('#pf-book-info').textContent = '15m · ' + q.note + '。' + history + '。';
+        }
+      }
+      const hb = el.querySelector('#pf-lights [data-i="0"]');
+      if (age != null && age > 120) {
+        hb.querySelector('.dot').className = 'dot ' + (age > 300 ? 'r' : 'y');
+        hb.querySelector('.v').textContent = '滞后 ' + fmtAge(age);
+      }
+    }
+    updateBooks();
+    bookTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') updateBooks();
+    }, 1000);
     el.querySelectorAll('#pf-lights button').forEach(btn => {
       btn.onclick = () => {
         activeDetail = +btn.dataset.i;
@@ -1282,15 +1363,15 @@
             const k15d = d.K15 ?? d.k15;
             const m5Tag = d.mid5_src && d.mid5_src !== 'two_sided' ? ' *' : '';
             const probShow = d.prob_s ?? d.m4a_up;
-            let lbl = trig ? '已触发' : (reasonLabels[d.skip || d.reason] || d.skip || d.reason || (d.req_trans_ok === false ? '传导未过' : (d.edge != null && d.edge < 0.02 ? 'edge<2¢' : '未触发')));
+            let lbl = trig ? '已触发' : (skipLabel(d) || reasonLabels[d.skip || d.reason] || d.skip || d.reason || (d.req_trans_ok === false ? '传导未过' : (d.edge != null && d.edge < 0.02 ? 'edge<2¢' : '未触发')));
             return `<tr>
               <td>${bjTime(d.t)}</td>
-              <td><span class="badge">${esc(legShort(d.leg || d.strategy))}</span></td>
+              <td><span class="badge">${esc(d.skip === 'missing_bbo' || d.skip === 'stale_bbo' ? '场次' : legShort(d.leg || d.strategy))}</span></td>
               <td>${d.m ?? '—'}</td>
               <td>${d.lag_ms != null ? d.lag_ms + 'ms' : '—'}</td>
               <td>${d.S != null ? (+d.S).toFixed(1) : '—'}</td>
               <td>${k15d != null ? (+k15d).toFixed(1) : '—'}</td>
-              <td>${d.bid15 != null && d.ask15 != null ? `${(+d.bid15).toFixed(2)}/${(+d.ask15).toFixed(2)}` : '—'}</td>
+              <td>${d.bid15 != null && d.ask15 != null ? `${(+d.bid15).toFixed(2)}/${(+d.ask15).toFixed(2)}` : d.book15 ? esc(fmtNum(d.book15.bid) + '/' + fmtNum(d.book15.ask)) : '—'}</td>
               <td title="${esc(d.mid5_src || '')}">${d.mid5 != null ? (+d.mid5).toFixed(3) + m5Tag : '—'}</td>
               <td>${probShow != null ? (+probShow).toFixed(3) : '—'}</td>
               <td>${d.edge != null ? fmtC(d.edge * 100, 2) : '—'}</td>
