@@ -119,7 +119,7 @@
     triggered: '已触发下单',
     quote_reject: '报价风控拒单',
   };
-  const legShort = lg => !lg ? 'V0' : (lg.includes('A2') ? 'A2' : (lg.includes('V0') || lg.includes('M4a') ? 'V0' : lg));
+  const legShort = lg => !lg ? 'V0' : (lg.includes('A3') ? 'A3' : (lg.includes('A2') ? 'A2' : (lg.includes('V0') || lg.includes('M4a') ? 'V0' : lg)));
 
   let charts = {};
   const LIVEV = { range: 'all', from: null, to: null, step: 0, pnl: true, dd: true };
@@ -738,7 +738,8 @@
 
     const latestT = lastDec.t;
     const latestPair = latestT ? decs.filter(d => d.t === latestT && d.start === lastDec.start && d.m === lastDec.m) : [];
-    const v0Dec = latestPair.find(d => (d.leg || '').includes('V0') || (d.strategy || '').includes('M4a')) || lastDec;
+    const v0Dec = latestPair.find(d => (d.leg || '').includes('V0') || (d.strategy || '') === 'M4a_Shrink_BBO_2c_Hold') || lastDec;
+    const a3Dec = latestPair.find(d => (d.leg || '').includes('A3') || (d.strategy || '').includes('A3_M4a'));
     const a2Dec = latestPair.find(d => (d.leg || '').includes('A2') || (d.strategy || '').includes('A2_M1'));
 
     const sVal = lastDec.S ?? lastDec.spot_s;
@@ -817,6 +818,7 @@
           <div><span>15m 盘口 (Up)</span><b id="pf-quote15">${esc(q15.text)}</b></div>
           <div><span>5m 盘口 (Up)</span><b id="pf-quote5">${esc(q5.text)}</b></div>
           <div><span>最新决策时间</span><b>${lastDec.t ? bjTime(lastDec.t) : '—'} (m=${lastDec.m ?? '—'} · lag ${lastDec.lag_ms ?? '—'}ms)</b></div>
+          ${a3Dec ? `<div><span>A3_M4a_Hold（M1/M4a）</span><b>${a3Dec.m1_up != null ? (+a3Dec.m1_up).toFixed(3) : '—'} / ${a3Dec.m4a_up != null ? (+a3Dec.m4a_up).toFixed(3) : '—'} · edge ${a3Dec.edge != null ? fmtC(a3Dec.edge * 100, 2) : '—'}${a3Dec.triggered ? ' (触发)' : ''}</b></div>` : ''}
           <div><span>V0_M4a_Hold（M1/M4a）</span><b>${v0Dec.m1_up != null ? (+v0Dec.m1_up).toFixed(3) : '—'} / ${v0Dec.m4a_up != null ? (+v0Dec.m4a_up).toFixed(3) : '—'} · edge ${v0Dec.edge != null ? fmtC(v0Dec.edge * 100, 2) : '—'}${v0Dec.triggered ? ' (触发)' : ''}</b></div>
           ${a2Dec ? `<div><span>A2_M1_Hold（M1/base/传导）</span><b>${a2Dec.m1_up != null ? (+a2Dec.m1_up).toFixed(3) : '—'} / ${a2Dec.base_h != null ? (+a2Dec.base_h).toFixed(3) : '—'} · ${a2Dec.req_trans_ok === true ? '传导✓' : a2Dec.req_trans_ok === false ? '传导✗' : esc(reasonLabels[a2Dec.skip] || '—')} · edge ${a2Dec.edge != null ? fmtC(a2Dec.edge * 100, 2) : '—'}${a2Dec.triggered ? ' (触发)' : ''}</b></div>` : `<div><span>edge vs 2¢ 门槛</span><b>${lastDec.edge != null ? fmtC(lastDec.edge * 100, 2) : '—'} · ${lastDec.triggered ? '已触发下单' : esc(skipLabel(lastDec) || reasonLabels[lastDec.skip || lastDec.reason] || lastDec.skip || lastDec.reason || (lastDec.edge != null && lastDec.edge < 0.02 ? 'edge 不足 2¢' : '未触发'))}</b></div>`}
         </div>
