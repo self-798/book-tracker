@@ -1,4 +1,4 @@
-/* PREDICT (Dual-Leg: V0_M4a_Hold + A2_M1_AFML_2c_Hold) dedicated view — exact KEEL/TIDE style, real time axis, no dots, O(N) alignment. */
+/* PREDICT (Tri-Leg: A3_M4a_Hold 30U + A2_M1_Hold 50U + V0_M4a_Hold 30U) dedicated view — exact KEEL/TIDE style, real time axis, no dots, O(N) alignment. */
 (() => {
   const esc = x => String(x ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -96,7 +96,7 @@
     pf_book_src_to_recv_ms: 'Predict.fun 盘口源→首尔到达',
     decision_lag_ms: '决策唤醒延迟（整分钟后）',
     bbo_age_at_decision_ms: '决策时刻盘口年龄',
-    model_compute_ms: '特征 + 双腿模型计算',
+    model_compute_ms: '特征 + 三腿模型计算',
     quote_rtt_ms: '币安 get-quote 报价 RTT',
     order_rtt_ms: '币安 place-order 下单 RTT',
     signal_to_ack_ms: '信号触发→下单确认（总耗时）',
@@ -123,7 +123,7 @@
 
   let charts = {};
   const LIVEV = { range: 'all', from: null, to: null, step: 0, pnl: true, dd: true };
-  const TRACKV = { range: 'all', from: null, to: null, live: true, v0: true, a2: true };
+  const TRACKV = { range: 'all', from: null, to: null, live: true, a3: true, a2: true, v0: true };
   try {
     const o = JSON.parse(localStorage.getItem('pf_live_opts_v2') || '{}');
     if (typeof o.pnl === 'boolean') LIVEV.pnl = o.pnl;
@@ -514,6 +514,7 @@
   function buildTrackSeries(feed) {
     const src = feed.paper_continuous?.length ? feed.paper_continuous : (feed.model_ref?.paper_m4a_hold_series || []);
     const paperRaw = parseNavPairs(src);
+    const a3Raw = parseNavPairs(feed.paper_legs_continuous?.A3_M4a_Hold?.length ? feed.paper_legs_continuous.A3_M4a_Hold : (feed.model_ref?.paper_a3_series || []));
     const v0Raw = parseNavPairs(feed.paper_legs_continuous?.V0_M4a_Hold?.length ? feed.paper_legs_continuous.V0_M4a_Hold : (feed.model_ref?.paper_v0_series || []));
     const a2Raw = parseNavPairs(feed.paper_legs_continuous?.A2_M1_Hold?.length ? feed.paper_legs_continuous.A2_M1_Hold : (feed.model_ref?.paper_a2_series || []));
     const livePts = parseLivePts(feed);
@@ -531,16 +532,17 @@
       }
       liveOnPaper = livePts.map(p => ({ ...p, trackNav: p.nav * baseNav, baseNav }));
     }
-    return { paperRaw, v0Raw, a2Raw, liveOnPaper };
+    return { paperRaw, a3Raw, v0Raw, a2Raw, liveOnPaper };
   }
 
   function drawOverviewTrack(feed) {
     const canvas = document.getElementById('pf-track-plot');
     const ddCanvas = document.getElementById('pf-track-dd');
     if (!canvas) return;
-    const { paperRaw, v0Raw, a2Raw, liveOnPaper } = buildTrackSeries(feed);
+    const { paperRaw, a3Raw, v0Raw, a2Raw, liveOnPaper } = buildTrackSeries(feed);
     const allTimes = [
       ...(paperRaw.length ? [paperRaw[0].t, paperRaw[paperRaw.length - 1].t] : []),
+      ...(a3Raw.length ? [a3Raw[0].t, a3Raw[a3Raw.length - 1].t] : []),
       ...(v0Raw.length ? [v0Raw[0].t, v0Raw[v0Raw.length - 1].t] : []),
       ...(a2Raw.length ? [a2Raw[0].t, a2Raw[a2Raw.length - 1].t] : []),
       ...(liveOnPaper.length ? [liveOnPaper[0].t, liveOnPaper[liveOnPaper.length - 1].t] : []),
@@ -554,6 +556,7 @@
     const xMin = wa, xMax = Math.max(wa + 60000, wb);
 
     const pWin = paperRaw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
+    const a3Win = a3Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const v0Win = v0Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const a2Win = a2Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const lWin = liveOnPaper.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
@@ -561,10 +564,10 @@
     const markers = getEventMarkers(feed);
     const markerTimes = markers.map(m => m.t).filter(t => t >= xMin && t <= xMax);
     const datasets = [];
-    const paperLbl = feed.model_ref?.paper_label || '双腿合计纸面';
+    const paperLbl = feed.model_ref?.paper_label || '三腿合计纸面';
     if (pWin.length) {
       datasets.push({
-        _kind: 'dual',
+        _kind: 'tri',
         label: paperLbl,
         data: pWin.map(p => ({ x: p.t, y: p.nav })),
         borderColor: cssVar('--paper') || '#eb6834',
@@ -573,14 +576,14 @@
         pointHoverRadius: 4,
       });
     }
-    if (TRACKV.v0 && v0Win.length) {
+    if (TRACKV.a3 && a3Win.length) {
       datasets.push({
-        _kind: 'v0',
-        label: 'V0_M4a_Hold 纸面 (50U 估算)',
-        data: v0Win.map(p => ({ x: p.t, y: p.nav })),
-        borderColor: '#2a78d6',
+        _kind: 'a3',
+        label: 'A3_M4a_Hold 纸面 (30U 估算)',
+        data: a3Win.map(p => ({ x: p.t, y: p.nav })),
+        borderColor: '#f59e0b',
         borderWidth: 1.6,
-        borderDash: [5, 4],
+        borderDash: [4, 3],
         pointRadius: 0,
         pointHoverRadius: 4,
       });
@@ -593,6 +596,18 @@
         borderColor: '#8b5cf6',
         borderWidth: 1.6,
         borderDash: [3, 3],
+        pointRadius: 0,
+        pointHoverRadius: 4,
+      });
+    }
+    if (TRACKV.v0 && v0Win.length) {
+      datasets.push({
+        _kind: 'v0',
+        label: 'V0_M4a_Hold 纸面 (30U 估算)',
+        data: v0Win.map(p => ({ x: p.t, y: p.nav })),
+        borderColor: '#2a78d6',
+        borderWidth: 1.6,
+        borderDash: [5, 4],
         pointRadius: 0,
         pointHoverRadius: 4,
       });
@@ -622,9 +637,10 @@
           }
           return `实盘 R${p.idx} ${p.outcome || '起点'} · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
         }
-        if (k === 'v0') return `V0_M4a_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
+        if (k === 'a3') return `A3_M4a_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
         if (k === 'a2') return `A2_M1_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
-        return `双腿合计纸面 ${(+c.parsed.y).toFixed(4)}`;
+        if (k === 'v0') return `V0_M4a_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
+        return `三腿合计纸面 ${(+c.parsed.y).toFixed(4)}`;
       },
       afterLabel: c => {
         if (c.dataset._kind === 'live' && lWin[c.dataIndex]) {
@@ -719,7 +735,7 @@
       ['首尔执行器', hbAge == null ? 'n' : hbAge <= 120 ? 'g' : hbAge <= 300 ? 'y' : 'r',
         hbAge == null ? '未知' : hbAge <= 120 ? '运行中' : `滞后 ${fmtAge(hbAge)}`,
         `服务器：${feed.server || 'Seoul'} · 最近心跳 ${bjTime(st.t)}（北京）· 运行 ${Math.round((st.uptime_s || 0) / 60)} 分钟`],
-      ['实盘开关', isLive ? 'g' : 'y', isLive ? (legsCfg.length > 1 ? `LIVE 双腿` : 'LIVE 实盘') : 'SHADOW 影子',
+      ['实盘开关', isLive ? 'g' : 'y', isLive ? (legsCfg.length === 3 ? 'LIVE 三腿' : (legsCfg.length === 2 ? 'LIVE 双腿' : (legsCfg.length > 1 ? `LIVE ${legsCfg.length}腿` : 'LIVE 实盘'))) : 'SHADOW 影子',
         `${legSummaryTxt} · exec=${st.exec_mode || '—'} · live_approved=${st.live_approved ? '是' : '否'}`],
       lightBook(15, m15, q15),
       lightBook(5, m5, q5),
@@ -793,9 +809,10 @@
           </div>
         </div>
         <div class="legend" style="margin-bottom:6px">
-          <span><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '双腿合计纸面')}</span>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-v0" ${TRACKV.v0 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#2a78d6"></i>V0_M4a_Hold (50U 估算)</label>
+          <span><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '三腿合计纸面')}</span>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a3" ${TRACKV.a3 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#f59e0b"></i>A3_M4a_Hold (30U 估算)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a2" ${TRACKV.a2 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#8b5cf6"></i>A2_M1_Hold (50U 估算)</label>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-v0" ${TRACKV.v0 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#2a78d6"></i>V0_M4a_Hold (30U 估算)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起，15m 场次结算衔接）</label>
           ${getEventMarkers(feed).length ? `<button type="button" id="pf-tev-toggle" class="lnk" style="margin-left:auto">展开节点（${getEventMarkers(feed).length}）▾</button>` : ''}
         </div>
@@ -885,10 +902,12 @@
         drawOverviewTrack(feed);
       };
     });
-    const tsv0 = el.querySelector('#pf-tshow-v0');
-    if (tsv0) tsv0.onchange = e => { TRACKV.v0 = e.target.checked; drawOverviewTrack(feed); };
+    const tsa3 = el.querySelector('#pf-tshow-a3');
+    if (tsa3) tsa3.onchange = e => { TRACKV.a3 = e.target.checked; drawOverviewTrack(feed); };
     const tsa2 = el.querySelector('#pf-tshow-a2');
     if (tsa2) tsa2.onchange = e => { TRACKV.a2 = e.target.checked; drawOverviewTrack(feed); };
+    const tsv0 = el.querySelector('#pf-tshow-v0');
+    if (tsv0) tsv0.onchange = e => { TRACKV.v0 = e.target.checked; drawOverviewTrack(feed); };
     const tsl = el.querySelector('#pf-tshow-live');
     if (tsl) tsl.onchange = e => { TRACKV.live = e.target.checked; drawOverviewTrack(feed); };
     bindMarkerToggle(el, getEventMarkers(feed), 'pf-tev');
@@ -1227,12 +1246,15 @@
       </tr>` : '';
 
     const srcBadge = s => {
-      if (s.role === 'live_portfolio') return '<span class="badge g">实盘组合</span>';
-      if (s.role === 'live_leg_1') return '<span class="badge g">实盘腿1</span>';
-      if (s.role === 'live_leg_2') return '<span class="badge g">实盘腿2</span>';
+      if (s.role === 'live_portfolio') return '<span class="badge g">原双腿</span>';
+      if (s.role === 'live_leg_1') return '<span class="badge g">实盘腿 (V0)</span>';
+      if (s.role === 'live_leg_2') return '<span class="badge g">实盘腿 (A2)</span>';
+      if (s.role === 'live_leg_3' || s.strategy === 'A3_M4a_AFML_2c_Hold') return '<span class="badge g">实盘腿 (A3)</span>';
       if (s.source === 'local_v2_live_l2') return '<span class="badge">本地L2</span>';
       return '<span class="badge">AFML回放</span>';
     };
+    const isTriRef = Boolean(bLegs.A3_M4a_Hold);
+    const totalLbl = isTriRef ? 'Tri-Leg 合计 (30+50+30U 估算)' : 'Dual-Leg 合计 (50U+50U 估算)';
 
     el.innerHTML = `
       <div class="card">
@@ -1252,7 +1274,7 @@
         <h2>106 天冻结回测估算分腿对比（${capRef.toFixed(0)}U 固定名义 · 1000ms）</h2>
         <div class="scroll"><table>
           <tr><th>组合 / 腿</th><th>IS 盈亏</th><th>IS S</th><th>FWD 盈亏</th><th>FWD S</th><th>ALL 盈亏</th><th>ALL S</th><th>ALL MDD</th><th>最差单日</th></tr>
-          ${legRow('Dual-Leg 合计 (50U+50U 估算)', bm, true)}
+          ${legRow(totalLbl, bm, true)}
           ${Object.values(bLegs).map(lg => legRow(lg.label, lg.metrics, false)).join('')}
         </table></div>
       </div>` : ''}
@@ -1266,9 +1288,9 @@
       </div>
 
       <div class="card">
-        <h2>L2 纸面净值估算（双腿合计 + V0 / A2 分腿，${capRef.toFixed(0)}U 本金 · 12-20 起）</h2>
+        <h2>L2 纸面净值估算（${isTriRef ? '三腿合计 + A3 / A2 / V0 分腿' : '双腿合计 + V0 / A2 分腿'}，${capRef.toFixed(0)}U 本金 · 12-20 起）</h2>
         <div class="chart"><canvas id="pf-paper-legs-plot"></canvas></div>
-        <div class="note">历史曲线按 3,500 U 本金，将每笔 20 U 的 L2 回放盈亏放大 2.5 倍。组合自实盘启动后衔接实际预算的模拟净值，分腿按历史回放结束后的模拟盈亏延续。</div>
+        <div class="note">历史曲线按 ${capRef.toFixed(0)} U 本金，${isTriRef ? '将每笔 20 U 的 L2 回放盈亏按 A3 30U (1.5×) / A2 50U (2.5×) / V0 30U (1.5×) 分腿折算。' : '将每笔 20 U 的 L2 回放盈亏放大 2.5 倍。'}组合自实盘启动后衔接实际预算的模拟净值，分腿按历史回放结束后的模拟盈亏延续。</div>
       </div>
 
       <div class="card">
@@ -1296,13 +1318,16 @@
 
     if (bd.length) {
       const ds = [
-        { label: 'Dual-Leg 合计 (50U+50U 估算)', data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2.3, pointRadius: 0, pointHoverRadius: 4 },
+        { label: totalLbl, data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2.3, pointRadius: 0, pointHoverRadius: 4 },
       ];
-      if (bLegs.V0_M4a_Hold?.daily_nav?.length === bd.length) {
-        ds.push({ label: 'V0_M4a_Hold (50U 估算)', data: bLegs.V0_M4a_Hold.daily_nav, borderColor: '#eb6834', borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
+      if (bLegs.A3_M4a_Hold?.daily_nav?.length === bd.length) {
+        ds.push({ label: bLegs.A3_M4a_Hold.label || 'A3_M4a_Hold (30U 估算)', data: bLegs.A3_M4a_Hold.daily_nav, borderColor: '#f59e0b', borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 });
       }
       if (bLegs.A2_M1_Hold?.daily_nav?.length === bd.length) {
-        ds.push({ label: 'A2_M1_Hold (50U 估算)', data: bLegs.A2_M1_Hold.daily_nav, borderColor: cssVar('--long') || '#1baf7a', borderWidth: 1.5, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
+        ds.push({ label: bLegs.A2_M1_Hold.label || 'A2_M1_Hold (50U 估算)', data: bLegs.A2_M1_Hold.daily_nav, borderColor: cssVar('--long') || '#1baf7a', borderWidth: 1.5, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
+      }
+      if (bLegs.V0_M4a_Hold?.daily_nav?.length === bd.length) {
+        ds.push({ label: bLegs.V0_M4a_Hold.label || 'V0_M4a_Hold (30U 估算)', data: bLegs.V0_M4a_Hold.daily_nav, borderColor: '#eb6834', borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
       }
       charts.bt = makeLineChart(
         el.querySelector('#pf-bt-plot'),
@@ -1312,19 +1337,21 @@
       );
     }
 
-    const { paperRaw, v0Raw, a2Raw } = buildTrackSeries(feed);
+    const { paperRaw, a3Raw, a2Raw, v0Raw } = buildTrackSeries(feed);
     const pCanvas = el.querySelector('#pf-paper-legs-plot');
     const pTimes = [
       ...(paperRaw.length ? [paperRaw[0].t, paperRaw.at(-1).t] : []),
-      ...(v0Raw.length ? [v0Raw[0].t, v0Raw.at(-1).t] : []),
+      ...(a3Raw.length ? [a3Raw[0].t, a3Raw.at(-1).t] : []),
       ...(a2Raw.length ? [a2Raw[0].t, a2Raw.at(-1).t] : []),
+      ...(v0Raw.length ? [v0Raw[0].t, v0Raw.at(-1).t] : []),
     ];
     if (pCanvas && pTimes.length) {
       const pMin = Math.min(...pTimes), pMax = Math.max(pMin + 60000, Math.max(...pTimes));
       const pds = [];
-      if (paperRaw.length) pds.push({ label: 'Dual-Leg 合计 (50U+50U 估算)', data: paperRaw.map(p => ({ x: p.t, y: p.nav })), borderColor: cssVar('--paper') || '#eb6834', borderWidth: 2.2, pointRadius: 0, pointHoverRadius: 4 });
-      if (v0Raw.length) pds.push({ label: 'V0_M4a_Hold (50U 估算)', data: v0Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#2a78d6', borderWidth: 1.7, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
+      if (paperRaw.length) pds.push({ label: totalLbl, data: paperRaw.map(p => ({ x: p.t, y: p.nav })), borderColor: cssVar('--paper') || '#eb6834', borderWidth: 2.2, pointRadius: 0, pointHoverRadius: 4 });
+      if (a3Raw.length) pds.push({ label: 'A3_M4a_Hold (30U 估算)', data: a3Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#f59e0b', borderWidth: 1.7, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 });
       if (a2Raw.length) pds.push({ label: 'A2_M1_Hold (50U 估算)', data: a2Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#8b5cf6', borderWidth: 1.7, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
+      if (v0Raw.length) pds.push({ label: 'V0_M4a_Hold (30U 估算)', data: v0Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#2a78d6', borderWidth: 1.7, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
       charts.paperLegs = makeTimeChart(pCanvas, pds, pMin, pMax, {
         tooltipFmt: c => `${c.dataset.label}: ${(+c.parsed.y).toFixed(4)}（${fmtU(((+c.parsed.y) - 1) * capRef, 2)}）`,
       });
