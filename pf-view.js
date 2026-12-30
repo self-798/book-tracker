@@ -540,20 +540,25 @@
     const ddCanvas = document.getElementById('pf-track-dd');
     if (!canvas) return;
     const { paperRaw, a3Raw, v0Raw, a2Raw, liveOnPaper } = buildTrackSeries(feed);
-    const allTimes = [
+    const markers = getEventMarkers(feed);
+    const dataTimes = [
       ...(paperRaw.length ? [paperRaw[0].t, paperRaw[paperRaw.length - 1].t] : []),
       ...(a3Raw.length ? [a3Raw[0].t, a3Raw[a3Raw.length - 1].t] : []),
       ...(v0Raw.length ? [v0Raw[0].t, v0Raw[v0Raw.length - 1].t] : []),
       ...(a2Raw.length ? [a2Raw[0].t, a2Raw[a2Raw.length - 1].t] : []),
       ...(liveOnPaper.length ? [liveOnPaper[0].t, liveOnPaper[liveOnPaper.length - 1].t] : []),
     ];
+    const lastData = dataTimes.length ? Math.max(...dataTimes) : 0;
+    const allTimes = [...dataTimes, ...markers.map(m => m.t)];
     if (!allTimes.length) return;
-    const first = Math.min(...allTimes), last = Math.max(...allTimes);
+    const first = Math.min(...allTimes), lastMarker = markers.length ? Math.max(...markers.map(m => m.t)) : lastData;
+    const last = Math.max(...allTimes);
     const now = Date.now();
     const preset = TRACKV.range && { '1d': now - 864e5, '1w': now - 7 * 864e5, all: first }[TRACKV.range];
     const wa = Math.max(first, TRACKV.range ? preset : (TRACKV.from ?? first));
     const wb = Math.min(last, TRACKV.range ? last : (TRACKV.to ?? last));
-    const xMin = wa, xMax = Math.max(wa + 60000, wb);
+    const padRight = (wb >= lastMarker && lastMarker > lastData) ? 3 * 60000 : 0;
+    const xMin = wa, xMax = Math.max(wa + 60000, wb + padRight);
 
     const pWin = paperRaw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const a3Win = a3Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
@@ -561,7 +566,6 @@
     const a2Win = a2Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const lWin = liveOnPaper.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const flowMap = getFlowMap(feed);
-    const markers = getEventMarkers(feed);
     const markerTimes = markers.map(m => m.t).filter(t => t >= xMin && t <= xMax);
     const datasets = [];
     const paperLbl = feed.model_ref?.paper_label || '三腿合计纸面';
@@ -918,19 +922,23 @@
     const pts = parseLivePts(feed);
     if (!pts.length) return;
     const cap0 = +(feed.initial_capital_usd || 300);
-    const first = pts[0].t, last = pts[pts.length - 1].t;
+    const markers = getEventMarkers(feed);
+    const first = pts[0].t;
+    const lastData = pts[pts.length - 1].t;
+    const lastMarker = markers.length ? Math.max(...markers.map(m => m.t)) : lastData;
+    const last = Math.max(lastData, lastMarker);
     const now = Date.now();
     const preset = LIVEV.range && { '1d': now - 864e5, '1w': now - 7 * 864e5, '1m': now - 30 * 864e5, all: first }[LIVEV.range];
     const wa = Math.max(first, LIVEV.range ? preset : (LIVEV.from ?? first));
     const wb = Math.min(last, LIVEV.range ? last : (LIVEV.to ?? last));
-    const xMin = wa, xMax = Math.max(wa + 60000, wb);
+    const padRight = (wb >= lastMarker && lastMarker > lastData) ? 3 * 60000 : 0;
+    const xMin = wa, xMax = Math.max(wa + 60000, wb + padRight);
 
     const lf = document.getElementById('pf-lfrom'), lt = document.getElementById('pf-lto');
     if (lf && document.activeElement !== lf) lf.value = toLocalBJ(xMin);
     if (lt && document.activeElement !== lt) lt.value = toLocalBJ(xMax);
 
     const flowMap = getFlowMap(feed);
-    const markers = getEventMarkers(feed);
     const markerTimes = markers.map(m => m.t).filter(t => t >= xMin && t <= xMax);
     const Pwin = pts.filter(p => p.t >= xMin && p.t <= xMax);
     const showP = sampleBuckets(Pwin.length ? Pwin : [pts[pts.length - 1]], LIVEV.step, flowMap);
@@ -1005,7 +1013,9 @@
         },
       });
     }
-    pfNavStrip('pf-livestrip', pts.map(p => [p.t, p.nav]), wa, wb, (a2, b2) => {
+    const stripPts = pts.map(p => [p.t, p.nav]);
+    if (last > lastData) stripPts.push([last, pts[pts.length - 1].nav]);
+    pfNavStrip('pf-livestrip', stripPts, wa, wb, (a2, b2) => {
       LIVEV.range = null;
       LIVEV.from = a2;
       LIVEV.to = b2 >= last - 6e4 ? null : b2;
