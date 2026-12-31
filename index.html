@@ -118,6 +118,11 @@ th { color: var(--text-2); font-weight: 500; font-size: 12px; }
 .status { color: var(--text-2); font-size: 13px; }
 .status.warn { color: var(--dd); }
 footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
+#attrib-card summary { display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer; }
+#attrib-card summary::-webkit-details-marker { display:none; }
+#attrib-card h2 { margin:0; }
+#attrib-card[open] summary { margin-bottom:12px; }
+#attrib-card[open] .expand, #attrib-card:not([open]) .collapse { display:none; }
 </style>
 </head>
 <body>
@@ -245,12 +250,12 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <div class="scroll"><table id="timeline"></table></div>
     </div>
 
-    <div class="card" id="attrib-card" hidden>
-      <h2>实盘对纸面：偏差与归因</h2>
+    <details class="card" id="attrib-card" hidden>
+      <summary><h2>实盘对纸面：偏差与归因</h2><span class="public-button"><span class="expand">展开</span><span class="collapse">收起</span></span></summary>
       <div class="sub" id="attrib-score"></div>
       <div class="scroll"><table id="attrib-tab"></table></div>
       <div class="note">差额是同窗实盘减纸面。模型自身是理想持仓盯市与原纸面的差，包含模型成交、费用和资金费口径。时点反映实际持仓与目标的差，执行成本含滑点和手续费，资金费取实盘记账。单位 U。偏差分数使用原纸面，需要至少 5 个完整交易日。</div>
-    </div>
+    </details>
 
     <div class="card" id="decisions-card" hidden>
       <h2>今日调仓决策（交易日从北京 08:00 起）</h2>
@@ -1924,6 +1929,11 @@ function drawAcct() {
   if (TAB === 'tide2') drawAcctCharts();
 }
 function drawAttrib() {
+  const panel = $('#attrib-card'), strategy = FEED?.attribution?.strategy || '';
+  if (panel.dataset.strategy !== strategy) {
+    panel.open = false;
+    panel.dataset.strategy = strategy;
+  }
   const A = FEED?.attribution; $('#attrib-card').hidden = !A || !(A.days || []).length; if (!A || !(A.days || []).length) return;
   const keel = A.strategy !== 'TIDE2', sc = keel ? A.risk_paper_score : A.score;
   const fullDays = keel ? (A.risk_paper_full_days ?? 0) : A.full_days;
@@ -2095,7 +2105,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 59;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 60;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
