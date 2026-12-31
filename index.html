@@ -2095,7 +2095,7 @@ function drawMonthly() {
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 57;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 58;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
@@ -2153,7 +2153,7 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
-<script src="pf-view.js?v=57" defer></script>
+<script src="pf-view.js?v=58" defer></script>
 <script src="public-nav.js?v=44" defer></script>
 </body>
 </html>
