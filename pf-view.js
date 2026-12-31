@@ -166,7 +166,11 @@
 
   function getEventMarkers(feed) {
     const iters = [];
-    for (const it of (feed?.iterations || [])) {
+    const events = new Map();
+    for (const it of [...(feed?.model_ref?.allocation_events || []), ...(feed?.iterations || [])]) {
+      if (it?.t) events.set(it.t, it);
+    }
+    for (const it of events.values()) {
       const t = Date.parse(it?.t || '');
       if (Number.isFinite(t) && it.label) {
         iters.push({
@@ -583,7 +587,7 @@
     if (TRACKV.a3 && a3Win.length) {
       datasets.push({
         _kind: 'a3',
-        label: 'A3_M4a_Hold 纸面 (60U 估算)',
+        label: 'A3_M4a_Hold 纸面 (历史60U)',
         data: a3Win.map(p => ({ x: p.t, y: p.nav })),
         borderColor: '#f59e0b',
         borderWidth: 1.6,
@@ -595,7 +599,7 @@
     if (TRACKV.a2 && a2Win.length) {
       datasets.push({
         _kind: 'a2',
-        label: 'A2_M1_Hold 纸面 (60U 估算)',
+        label: 'A2_M1_Hold 纸面 (历史60U)',
         data: a2Win.map(p => ({ x: p.t, y: p.nav })),
         borderColor: '#8b5cf6',
         borderWidth: 1.6,
@@ -814,8 +818,8 @@
         </div>
         <div class="legend" style="margin-bottom:6px">
           <span><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '三腿合计纸面')}</span>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a3" ${TRACKV.a3 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#f59e0b"></i>A3_M4a_Hold (60U 估算)</label>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a2" ${TRACKV.a2 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#8b5cf6"></i>A2_M1_Hold (60U 估算)</label>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a3" ${TRACKV.a3 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#f59e0b"></i>A3_M4a_Hold (历史60U)</label>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a2" ${TRACKV.a2 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#8b5cf6"></i>A2_M1_Hold (历史60U)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-v0" ${TRACKV.v0 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#2a78d6"></i>V0_M4a_Hold (固定30U 估算)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起，15m 场次结算衔接）</label>
           ${getEventMarkers(feed).length ? `<button type="button" id="pf-tev-toggle" class="lnk" style="margin-left:auto">展开节点（${getEventMarkers(feed).length}）▾</button>` : ''}
@@ -1264,7 +1268,7 @@
       return '<span class="badge">AFML回放</span>';
     };
     const isTriRef = Boolean(bLegs.A3_M4a_Hold);
-    const totalLbl = isTriRef ? 'Tri-Leg 合计 (60+60+5U 估算)' : 'Dual-Leg 合计 (50U+50U 估算)';
+    const totalLbl = isTriRef ? 'Tri-Leg 合计 (历史60+60+5U)' : 'Dual-Leg 合计 (50U+50U 估算)';
 
     el.innerHTML = `
       <div class="card">
@@ -1300,7 +1304,7 @@
       <div class="card">
         <h2>L2 纸面净值估算（${isTriRef ? '三腿合计 + A3 / A2 / V0 分腿' : '双腿合计 + V0 / A2 分腿'}，${capRef.toFixed(0)}U 本金 · 12-20 起）</h2>
         <div class="chart"><canvas id="pf-paper-legs-plot"></canvas></div>
-        <div class="note">组合历史本金 ${capRef.toFixed(0)} U，实盘启动后衔接实际预算的模拟净值。V0 独立纸面固定每笔 30 U、本金 3,500 U，续接段按原预算等比例折算模拟盈亏，未重新模拟盘口深度。</div>
+        <div class="note">组合历史本金 ${capRef.toFixed(0)} U，实盘启动后衔接实际预算的模拟净值。A2、A3 的 60U 仅指历史模型，续接段使用各笔当时预算。V0 独立纸面固定每笔 30 U、本金 3,500 U，续接段按原预算等比例折算模拟盈亏，未重新模拟盘口深度。</div>
       </div>
 
       <div class="card">
@@ -1331,10 +1335,10 @@
         { label: totalLbl, data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2.3, pointRadius: 0, pointHoverRadius: 4 },
       ];
       if (bLegs.A3_M4a_Hold?.daily_nav?.length === bd.length) {
-        ds.push({ label: bLegs.A3_M4a_Hold.label || 'A3_M4a_Hold (60U 估算)', data: bLegs.A3_M4a_Hold.daily_nav, borderColor: '#f59e0b', borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 });
+        ds.push({ label: bLegs.A3_M4a_Hold.label || 'A3_M4a_Hold (历史60U)', data: bLegs.A3_M4a_Hold.daily_nav, borderColor: '#f59e0b', borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 });
       }
       if (bLegs.A2_M1_Hold?.daily_nav?.length === bd.length) {
-        ds.push({ label: bLegs.A2_M1_Hold.label || 'A2_M1_Hold (60U 估算)', data: bLegs.A2_M1_Hold.daily_nav, borderColor: cssVar('--long') || '#1baf7a', borderWidth: 1.5, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
+        ds.push({ label: bLegs.A2_M1_Hold.label || 'A2_M1_Hold (历史60U)', data: bLegs.A2_M1_Hold.daily_nav, borderColor: cssVar('--long') || '#1baf7a', borderWidth: 1.5, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
       }
       if (bLegs.V0_M4a_Hold?.daily_nav?.length === bd.length) {
         ds.push({ label: bLegs.V0_M4a_Hold.label || 'V0_M4a_Hold', data: bLegs.V0_M4a_Hold.daily_nav, borderColor: '#eb6834', borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
@@ -1359,8 +1363,8 @@
       const pMin = Math.min(...pTimes), pMax = Math.max(pMin + 60000, Math.max(...pTimes));
       const pds = [];
       if (paperRaw.length) pds.push({ label: totalLbl, data: paperRaw.map(p => ({ x: p.t, y: p.nav })), borderColor: cssVar('--paper') || '#eb6834', borderWidth: 2.2, pointRadius: 0, pointHoverRadius: 4 });
-      if (a3Raw.length) pds.push({ label: 'A3_M4a_Hold (60U 估算)', data: a3Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#f59e0b', borderWidth: 1.7, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 });
-      if (a2Raw.length) pds.push({ label: 'A2_M1_Hold (60U 估算)', data: a2Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#8b5cf6', borderWidth: 1.7, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
+      if (a3Raw.length) pds.push({ label: 'A3_M4a_Hold (历史60U)', data: a3Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#f59e0b', borderWidth: 1.7, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 });
+      if (a2Raw.length) pds.push({ label: 'A2_M1_Hold (历史60U)', data: a2Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#8b5cf6', borderWidth: 1.7, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
       if (v0Raw.length) pds.push({ label: 'V0_M4a_Hold (固定30U 估算)', data: v0Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#2a78d6', borderWidth: 1.7, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
       charts.paperLegs = makeTimeChart(pCanvas, pds, pMin, pMax, {
         tooltipFmt: c => `${c.dataset.label}: ${(+c.parsed.y).toFixed(4)}（${fmtU(((+c.parsed.y) - 1) * capRef, 2)}）`,
