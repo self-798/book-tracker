@@ -777,7 +777,7 @@
         t: f.t_utc,
         kind: f.outcome === 'WIN' ? '结算 WIN' : f.outcome === 'LOSS' ? '结算 LOSS' : (f.outcome || f.status || '成交'),
         badge: f.outcome === 'LOSS' ? 'r' : (f.outcome === 'WIN' ? 'g' : ''),
-        msg: `[${legShort(f.leg)}] ${f.side} ${fmtNum(f.real_usdt, 2)}U @ ${fmtNum(f.real_px, 3)}（净 ${fmtNum(f.real_net_cost, 4)} · vs sim50 ${fmtC(f.diff_net_vs_sim50_dec_c, 2)}）· ${f.trade_pnl_u != null ? fmtU(f.trade_pnl_u, 2) : esc(f.status || '待结算')} · ${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}`,
+        msg: f.status !== "FILLED" ? `[${legShort(f.leg)}] ${f.side} · ${esc(f.status)}` : `[单笔 · ${legShort(f.leg)}] ${f.side} ${fmtNum(f.real_usdt, 2)}U @ ${fmtNum(f.real_px, 3)}（净 ${fmtNum(f.real_net_cost, 4)} · vs sim50 ${fmtC(f.diff_net_vs_sim50_dec_c, 2)}）· ${f.trade_pnl_u != null ? fmtU(f.trade_pnl_u, 2) : esc(f.status || '待结算')} · ${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}`,
       })),
       ...redeems.map(r => ({
         t: r.t,
@@ -993,7 +993,7 @@
         iterAt: markerTimes,
         yTicks: 5,
         yTick: v => (+v).toFixed(1) + 'U',
-        tooltipFmt: c => `累计盈亏 ${fmtU(c.parsed.y, 3)}`,
+        tooltipFmt: c => `累计盈亏 ${fmtU(c.parsed.y, 3)}${showP[c.dataIndex]?.mstart ? " · 全场 " + fmtU(showP[c.dataIndex].tpnl) : ""}`,
       });
     }
     if (LIVEV.dd) {
@@ -1028,7 +1028,74 @@
     });
   }
 
+  const fillPrefs = { IOC:true, TWAP:true, 其他:true, 逐笔:false };
+  try {
+    const saved = JSON.parse(localStorage.getItem('pf_fill_view_v1'));
+    for (const k of Object.keys(fillPrefs)) if (typeof saved?.[k] === 'boolean') fillPrefs[k] = saved[k];
+  } catch {}
+
+  function executionRows(feed) {
+    const slices = new Map((feed.orders || []).filter(o => o.order_id).map(o => [String(o.order_id), o.exec_slice]));
+    return (feed.fills || []).map(f => {
+      const slice = String(f.exec_slice || slices.get(String(f.order_id)) || '').toLowerCase();
+      const method = slice === 'ioc' ? 'IOC' : slice.startsWith('twap') ? 'TWAP' : '其他';
+      return {...f, method};
+    });
+  }
+
+  function executionSummary(rows) {
+    const groups = new Map();
+    for (const f of rows) {
+      const key = JSON.stringify([f.market_start, f.m, f.leg, f.side, f.method]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(f);
+    }
+    return [...groups.values()].map(group => {
+      const hits = group.filter(f => f.status === 'FILLED');
+      const sum = key => hits.reduce((v,f) => v + Number(f[key]), 0);
+      const cash = sum('real_usdt'), shares = sum('real_shares');
+      const settled = hits.length && hits.every(f => f.trade_pnl_u != null);
+      return {f:group[0], sent:group.length, hit:hits.length, cash, shares,
+        failed:group.filter(f => ['FAILED','CANCELLED','EXPIRED'].includes(f.status)).length,
+        net:shares > 0 ? cash / shares : null,
+        pnl:settled ? sum('trade_pnl_u') : null,
+        gap:settled && hits.every(f => f.pnl_gap_u != null) ? sum('pnl_gap_u') : null};
+    });
+  }
+
+  function executionTable(feed, settleBadge) {
+    const rows = executionRows(feed).filter(f => fillPrefs[f.method]);
+    if (!rows.length) return '<div class="note">当前筛选下没有订单</div>';
+    if (!fillPrefs.逐笔) return `<table>
+      <tr><th>末笔（北京）</th><th>腿</th><th>方式</th><th>方向</th><th>分组净利</th><th>成交 / 发单</th><th>失败或撤销</th><th>成交额 U</th><th>净份额</th><th>净均价</th><th>回测差</th><th>场次:m</th></tr>
+      ${executionSummary(rows).map(({f,sent,hit,cash,shares,failed,net,pnl,gap}) => `<tr>
+        <td>${bjTime(f.t_utc)}</td><td>${esc(legShort(f.leg))}</td><td><b>${f.method}</b></td><td>${esc(f.side)}</td>
+        <td>${pnl != null ? settleBadge({...f,outcome:pnl >= 0 ? 'WIN':'LOSS',trade_pnl_u:pnl}) : hit ? '待结算' : failed === sent ? '未成交' : '待确认'}</td>
+        <td>${hit} / ${sent}</td><td>${failed}</td><td>${fmtNum(cash)}</td><td>${fmtNum(shares)}</td>
+        <td>${fmtNum(net,4)}</td><td>${fmtU(gap,3)}</td><td>${f.market_start}:${f.m}</td></tr>`).join('')}
+    </table>`;
+    return `<table>
+          <tr><th>时间（北京）</th><th>腿</th><th>方式</th><th>成交额 U</th><th>场次:m</th><th>方向</th><th>结算 / 盈亏</th><th>单笔回测差</th><th>ask1</th><th>sim50 价/净</th><th>Quote 净</th><th>真实价/净</th><th>偏差 ¢ (bps)</th><th>漂移</th><th>耗时</th></tr>
+          ${rows.length ? rows.map(f => `<tr>
+            <td>${bjTime(f.t_utc)}</td>
+            <td><span class="badge">${esc(legShort(f.leg))}</span></td><td>${f.method}</td><td>${f.status === "FILLED" ? fmtNum(f.real_usdt) : "—"}</td>
+            <td>${f.market_start}:${f.m}</td>
+            <td>${esc(f.side)}</td>
+            <td>${settleBadge(f)}</td>
+            <td>${f.pnl_gap_u != null ? fmtU(f.pnl_gap_u, 3) : '—'}</td>
+            <td>${fmtNum(f.ask1_dec, 2)}</td>
+            <td>${fmtNum(f.sim50_dec_px, 3)} / ${fmtNum(f.sim50_dec_net, 4)}</td>
+            <td>${fmtNum(f.quote_net_cost, 4)}</td>
+            <td>${f.status === "FILLED" ? fmtNum(f.real_px, 3) + " / " + fmtNum(f.real_net_cost, 4) : "—"}</td>
+            <td>${fmtC(f.diff_net_vs_sim50_dec_c, 2)} ${f.diff_net_vs_sim50_dec_bps != null ? `(${f.diff_net_vs_sim50_dec_bps >= 0 ? '+' : ''}${Math.round(f.diff_net_vs_sim50_dec_bps)})` : ''}</td>
+            <td>${fmtC(f.book_drift_exec_c, 2)}</td>
+            <td>${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}</td>
+          </tr>`).join('') : '<tr><td colspan="13" style="text-align:center;color:var(--muted)">暂无成交归因记录</td></tr>'}
+        </table>`;
+  }
+
   function renderLive(el, feed) {
+    const recent = parseLivePts(feed).filter(p => p.mstart && p.outcome !== 'FLOW').slice(-2).reverse();
     const cap0 = +(feed.initial_capital_usd || 300);
     const cs = feed.curve_stats || {};
     const w = feed.live_wallet || {};
@@ -1171,29 +1238,22 @@
       </div>
 
       <div class="card">
-        <div class="row"><h2 style="margin:0">真实撮合 vs 50% L2 模拟逐单归因（fills_reconcile）</h2>
-        <span class="sub">共 ${fills.length} 笔</span></div>
-        <div class="scroll"><table>
-          <tr><th>时间（北京）</th><th>腿</th><th>场次:m</th><th>方向</th><th>结算 / 盈亏</th><th>单笔回测差</th><th>ask1</th><th>sim50 价/净</th><th>Quote 净</th><th>真实价/净</th><th>偏差 ¢ (bps)</th><th>漂移</th><th>耗时</th></tr>
-          ${fills.length ? fills.map(f => `<tr>
-            <td>${bjTime(f.t_utc)}</td>
-            <td><span class="badge">${esc(legShort(f.leg))}</span></td>
-            <td>${f.market_start}:${f.m}</td>
-            <td>${esc(f.side)}</td>
-            <td>${settleBadge(f)}</td>
-            <td>${f.pnl_gap_u != null ? fmtU(f.pnl_gap_u, 3) : '—'}</td>
-            <td>${fmtNum(f.ask1_dec, 2)}</td>
-            <td>${fmtNum(f.sim50_dec_px, 3)} / ${fmtNum(f.sim50_dec_net, 4)}</td>
-            <td>${fmtNum(f.quote_net_cost, 4)}</td>
-            <td><b>${fmtNum(f.real_px, 3)}</b> / ${fmtNum(f.real_net_cost, 4)}</td>
-            <td>${fmtC(f.diff_net_vs_sim50_dec_c, 2)} ${f.diff_net_vs_sim50_dec_bps != null ? `(${f.diff_net_vs_sim50_dec_bps >= 0 ? '+' : ''}${Math.round(f.diff_net_vs_sim50_dec_bps)})` : ''}</td>
-            <td>${fmtC(f.book_drift_exec_c, 2)}</td>
-            <td>${f.signal_to_ack_ms != null ? Math.round(f.signal_to_ack_ms) + 'ms' : '—'}</td>
-          </tr>`).join('') : '<tr><td colspan="13" style="text-align:center;color:var(--muted)">暂无成交归因记录</td></tr>'}
-        </table></div>
+        <div style="margin-bottom:14px">${recent.map((p,i) => `<div style="margin:6px 0">${i ? '上一场' : '最近结算'} · ${bjTime(p.t)} 到期 · 全场净利 <b>${fmtU(p.tpnl)}</b> · ${p.roundN} 笔成交</div>`).join('')}</div>
+        <div class="row"><h2 style="margin:0">实盘成交与模拟偏差</h2>
+          <span class="sub">最近 ${fills.length} 笔发单</span></div>
+        <div class="row" id="pf-exec-options" style="margin:12px 0;gap:16px;flex-wrap:wrap">
+          ${Object.keys(fillPrefs).map(k => `<label style="cursor:pointer"><input type="checkbox" value="${k}" ${fillPrefs[k] ? 'checked':''}> ${k}</label>`).join('')}
+        </div>
+        <div class="sub" style="margin-bottom:10px">按场次、决策分钟、腿、方向和执行方式汇总。仅成交单计入净利，未发出的切片不计。其他含缺少执行标记的历史单。仅统计当前窗口，最早一组可能不完整。</div>
+        <div class="scroll" id="pf-exec-table">${executionTable(feed, settleBadge)}</div>
       </div>
     `;
 
+    el.querySelector('#pf-exec-options').onchange = e => {
+      fillPrefs[e.target.value] = e.target.checked;
+      try { localStorage.setItem('pf_fill_view_v1',JSON.stringify(fillPrefs)); } catch {}
+      el.querySelector('#pf-exec-table').innerHTML = executionTable(feed, settleBadge);
+    };
     el.querySelectorAll('#pf-lrange button').forEach(b => {
       b.onclick = () => {
         LIVEV.range = b.dataset.l; LIVEV.from = LIVEV.to = null;
