@@ -124,6 +124,7 @@
   let charts = {};
   const LIVEV = { range: 'all', from: null, to: null, step: 0, pnl: true, dd: true };
   const TRACKV = { range: 'all', from: null, to: null, layout: 'split', tri: true, live: true, a3: true, a2: true, v0: true };
+  const MODELV = { range: 'all', dailySrc: 'model', dailyMonth: 'recent30' };
   let HIDDEN_SERIES = {};
   try {
     const o = JSON.parse(localStorage.getItem('pf_live_opts_v2') || '{}');
@@ -138,12 +139,22 @@
     if (['1d', '1w', 'all'].includes(t.range)) TRACKV.range = t.range;
   } catch {}
   try {
+    const mv = JSON.parse(localStorage.getItem('pf_model_opts_v1') || '{}');
+    if (['all', 'fwd', 'paper', '30d'].includes(mv.range)) MODELV.range = mv.range;
+    if (['model', 'paper', 'live'].includes(mv.dailySrc)) MODELV.dailySrc = mv.dailySrc;
+    if (typeof mv.dailyMonth === 'string' && (mv.dailyMonth === 'recent30' || /^\d{4}-\d{2}$/.test(mv.dailyMonth))) MODELV.dailyMonth = mv.dailyMonth;
+  } catch {}
+  try {
     const h = JSON.parse(localStorage.getItem('pf_hidden_series_v1') || '{}');
     if (h && typeof h === 'object') HIDDEN_SERIES = h;
   } catch {}
   let activeDetail = null;
   let lastFeedRef = null;
   let lastTabRef = null;
+
+  function saveModelOpts() {
+    try { localStorage.setItem('pf_model_opts_v1', JSON.stringify(MODELV)); } catch {}
+  }
 
   function saveLiveOpts() {
     try { localStorage.setItem('pf_live_opts_v2', JSON.stringify({ pnl: LIVEV.pnl, dd: LIVEV.dd, step: LIVEV.step })); } catch {}
@@ -1423,24 +1434,385 @@
     drawLiveChartsOnly(feed);
   }
 
+  function aggNavByUtcDay(rawPts, segLabel, todayUtc) {
+    if (!rawPts?.length) return [];
+    const byDay = new Map();
+    for (const p of rawPts) {
+      const day = new Date(p.t).toISOString().slice(0, 10);
+      byDay.set(day, p.nav);
+    }
+    const days = [...byDay.keys()].sort();
+    const out = [];
+    let prevNav = rawPts[0].nav > 0 ? rawPts[0].nav : 1.0;
+    for (const day of days) {
+      const endNav = byDay.get(day);
+      const ret = prevNav > 0 ? endNav / prevNav - 1 : 0;
+      out.push({
+        day,
+        nav: endNav,
+        ret,
+        seg: day === todayUtc ? 'INTRADAY' : segLabel,
+        intraday: day === todayUtc,
+      });
+      prevNav = endNav;
+    }
+    return out;
+  }
+
+  function calcDailyMetrics(rows) {
+    if (!rows?.length) return null;
+    const rets = rows.map(r => +r.ret || 0);
+    const n = rets.length;
+    const total = rets.reduce((e, r) => e * (1 + r), 1) - 1;
+    const mean = rets.reduce((a, b) => a + b, 0) / n;
+    const ann = mean * 365;
+    let std = 0;
+    if (n > 1) std = Math.sqrt(rets.reduce((s, r) => s + (r - mean) ** 2, 0) / (n - 1));
+    const sharpe = std > 1e-12 ? (mean / std) * Math.sqrt(365) : null;
+    let eq = 1, pk = 1, mdd = 0;
+    for (const r of rets) { eq *= 1 + r; pk = Math.max(pk, eq); if (pk > 0) mdd = Math.min(mdd, eq / pk - 1); }
+    const wins = rets.filter(r => r > 0).length;
+    const losses = rets.filter(r => r < 0).length;
+    return {
+      days: n,
+      ret_pct: total * 100,
+      ann_ret_pct: ann * 100,
+      sharpe: sharpe != null ? Math.round(sharpe * 100) / 100 : null,
+      mdd_pct: mdd * 100,
+      wins,
+      losses,
+      win_day_pct: (wins / n) * 100,
+      best_pct: Math.max(...rets) * 100,
+      worst_pct: Math.min(...rets) * 100,
+    };
+  }
+
+  function buildModelDailyState(feed) {
+    const m = feed.model_ref || {};
+    const capRef = +(m.capital_usd || 3500);
+    const bd = m.backtest_daily || [];
+    const bLegs = m.backtest_legs || {};
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    const { paperRaw, a3Raw, a2Raw, v0Raw } = buildTrackSeries(feed);
+    const livePts = parseLivePts(feed);
+
+    const lastBtDay = bd.length ? (bd[bd.length - 1][2] || dayLabel(bd[bd.length - 1][0])) : '2026-12-15';
+    const btEndNav = bd.length ? +bd[bd.length - 1][1] : 1.0;
+
+    // Backtest daily rows (fixed-notional ret for reference, nav for curve)
+    const btRows = bd.slice(1).map(r => ({
+      day: r[2] || new Date(+r[0] * 1000).toISOString().slice(0, 10),
+      nav: +r[1],
+      ret: +r[3],
+      pnl_u: r[5] != null ? +r[5] : (+r[3]) * capRef,
+      seg: r[4] || 'FWD',
+      intraday: false,
+    }));
+
+    // Paper daily rows (live-updated from paper_continuous)
+    const paperPure = aggNavByUtcDay(paperRaw, 'PAPER', todayUtc);
+    const paperExt = [];
+    const paperBase = paperRaw.length && paperRaw[0].nav > 0 ? paperRaw[0].nav : 1.0;
+    let prevExtNav = btEndNav;
+    for (const r of paperPure) {
+      if (r.day <= lastBtDay) continue;
+      const stitchedNav = btEndNav * (r.nav / paperBase);
+      paperExt.push({
+        day: r.day,
+        nav: stitchedNav,
+        ret: r.ret,
+        pnl_u: (stitchedNav - prevExtNav) * capRef,
+        seg: r.seg,
+        intraday: r.intraday,
+      });
+      prevExtNav = stitchedNav;
+    }
+
+    const modelRows = [...btRows, ...paperExt];
+
+    // Leg daily stitched series (aligned by day onto modelRows)
+    const stitchLeg = (legKey, rawSeries) => {
+      const legBt = bLegs[legKey]?.daily_nav || [];
+      const dayMap = new Map();
+      for (let i = 1; i < bd.length; i++) {
+        const dStr = bd[i][2] || new Date(+bd[i][0] * 1000).toISOString().slice(0, 10);
+        if (legBt[i] != null) dayMap.set(dStr, +legBt[i]);
+      }
+      const legEnd = legBt.length ? +legBt[legBt.length - 1] : 1.0;
+      const legPure = aggNavByUtcDay(rawSeries, 'PAPER', todayUtc);
+      const lBase = rawSeries.length && rawSeries[0].nav > 0 ? rawSeries[0].nav : 1.0;
+      for (const r of legPure) {
+        if (r.day <= lastBtDay) continue;
+        dayMap.set(r.day, legEnd * (r.nav / lBase));
+      }
+      return { dayMap, metrics: calcDailyMetrics(legPure.filter(r => r.day > lastBtDay)) };
+    };
+    const legsDaily = {
+      A3_M4a_Hold: stitchLeg('A3_M4a_Hold', a3Raw),
+      A2_M1_Hold: stitchLeg('A2_M1_Hold', a2Raw),
+      V0_M4a_Hold: stitchLeg('V0_M4a_Hold', v0Raw),
+    };
+
+    // Live daily rows (fund-unit NAV from parseLivePts)
+    const livePnlByDay = new Map();
+    const liveEndByDay = new Map();
+    for (const p of livePts) {
+      const dStr = new Date(p.t).toISOString().slice(0, 10);
+      liveEndByDay.set(dStr, p.nav);
+      if (p.outcome !== 'FLOW' && p.mstart) {
+        livePnlByDay.set(dStr, (livePnlByDay.get(dStr) || 0) + (+p.tpnl || 0));
+      }
+    }
+    const liveDays = [...liveEndByDay.keys()].sort();
+    const liveRows = [];
+    let prevL = 1.0;
+    for (const dStr of liveDays) {
+      const en = liveEndByDay.get(dStr);
+      liveRows.push({
+        day: dStr,
+        nav: en,
+        ret: prevL > 0 ? en / prevL - 1 : 0,
+        pnl_u: livePnlByDay.get(dStr) ?? 0,
+        seg: dStr === todayUtc ? 'INTRADAY' : 'LIVE',
+        intraday: dStr === todayUtc,
+      });
+      prevL = en;
+    }
+
+    const paperMetrics = calcDailyMetrics(paperExt);
+    const fullClosedPaper = paperExt.filter(r => !r.intraday);
+    const lastClosedDay = fullClosedPaper.length ? fullClosedPaper[fullClosedPaper.length - 1].day : lastBtDay;
+    const todayPaper = paperExt.find(r => r.intraday) || null;
+    return {
+      capRef, lastBtDay, lastClosedDay, todayUtc, todayPaper,
+      btRows, paperExt, paperPure, modelRows, liveRows,
+      legsDaily, paperMetrics,
+    };
+  }
+
+  function daysInMonth(ym) {
+    const [y, mo] = ym.split('-').map(Number);
+    return new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  }
+
+  function renderPfDailyHeat(tableEl, allRows, monthsToShow) {
+    if (!tableEl) return;
+    if (!monthsToShow.length) { tableEl.innerHTML = '<tr><td>暂无数据</td></tr>'; return; }
+    const maxDay = monthsToShow.length === 1 ? daysInMonth(monthsToShow[0]) : 31;
+    const mapByYm = new Map();
+    const allVis = [];
+    for (const r of allRows) {
+      const ym = r.day.slice(0, 7);
+      const d = +r.day.slice(8, 10);
+      if (!mapByYm.has(ym)) mapByYm.set(ym, new Map());
+      mapByYm.get(ym).set(d, r);
+      if (monthsToShow.includes(ym)) allVis.push(Math.abs(r.ret));
+    }
+    const scale = Math.max(0.05, ...allVis, 0.01);
+    const longCol = cssVar('--long') || '#1baf7a';
+    const shortCol = cssVar('--short') || '#e34948';
+    const header = '<tr><th>年月</th>' + Array.from({ length: maxDay }, (_, i) => `<th>${i + 1}</th>`).join('') + '<th>当月合计</th></tr>';
+    const body = monthsToShow.map(ym => {
+      const dm = mapByYm.get(ym) || new Map();
+      const dim = daysInMonth(ym);
+      let mProd = 1, mCnt = 0, mPnl = 0;
+      const cells = Array.from({ length: maxDay }, (_, i) => {
+        const d = i + 1;
+        if (d > dim) return '<td style="color:var(--muted);opacity:.35"></td>';
+        const item = dm.get(d);
+        if (!item) return '<td style="color:var(--muted)">—</td>';
+        mProd *= (1 + item.ret);
+        mPnl += (+item.pnl_u || 0);
+        mCnt++;
+        const a = Math.min(1, Math.abs(item.ret) / scale);
+        const col = item.ret >= 0 ? longCol : shortCol;
+        const alphaHex = Math.round((0.12 + a * 0.48) * 255).toString(16).padStart(2, '0');
+        const tip = `${item.day}${item.intraday ? ' (盘中)' : ''} · ${(item.ret >= 0 ? '+' : '') + (item.ret * 100).toFixed(2)}% · ${fmtU(item.pnl_u, 1)} · ${item.seg}`;
+        return `<td title="${esc(tip)}" style="background:${col}${alphaHex};white-space:nowrap;font-variant-numeric:tabular-nums">${(item.ret * 100).toFixed(1)}${item.intraday ? '*' : ''}</td>`;
+      }).join('');
+      const totPct = mCnt ? (mProd - 1) * 100 : null;
+      const totCell = totPct == null ? '<td>—</td>' : `<td title="当月累计 ${fmtU(mPnl, 1)}"><b>${totPct >= 0 ? '+' : ''}${totPct.toFixed(1)}%</b></td>`;
+      return `<tr><td style="white-space:nowrap"><b>${esc(ym)}</b></td>${cells}${totCell}</tr>`;
+    }).join('');
+    tableEl.innerHTML = header + body;
+  }
+
+  function drawPfDailyCard(root, state) {
+    const srcRows = MODELV.dailySrc === 'paper'
+      ? state.paperPure
+      : MODELV.dailySrc === 'live'
+        ? state.liveRows
+        : state.modelRows;
+    const months = [...new Set(srcRows.map(r => r.day.slice(0, 7)))].sort().reverse();
+    if (MODELV.dailyMonth !== 'recent30' && !months.includes(MODELV.dailyMonth)) {
+      MODELV.dailyMonth = months[0] || 'recent30';
+    }
+    const sel = root.querySelector('#pf-mdmonth');
+    if (sel) {
+      sel.innerHTML = months.map(ym => `<option value="${ym}"${MODELV.dailyMonth === ym ? ' selected' : ''}>${ym}</option>`).join('');
+      sel.disabled = !months.length;
+    }
+    const recentBtn = root.querySelector('#pf-mdrecent');
+    if (recentBtn) recentBtn.classList.toggle('on', MODELV.dailyMonth === 'recent30');
+    const prevBtn = root.querySelector('#pf-mdprev');
+    const nextBtn = root.querySelector('#pf-mdnext');
+    const curIdx = MODELV.dailyMonth === 'recent30' ? 0 : months.indexOf(MODELV.dailyMonth);
+    if (prevBtn) prevBtn.disabled = !months.length || curIdx >= months.length - 1;
+    if (nextBtn) nextBtn.disabled = !months.length || MODELV.dailyMonth === 'recent30' || curIdx <= 0;
+
+    let barRows = [];
+    let heatMonths = [];
+    if (MODELV.dailyMonth === 'recent30') {
+      barRows = srcRows.slice(-30);
+      heatMonths = [...new Set(barRows.map(r => r.day.slice(0, 7)))].sort().reverse();
+    } else {
+      barRows = srcRows.filter(r => r.day.slice(0, 7) === MODELV.dailyMonth);
+      heatMonths = [MODELV.dailyMonth];
+    }
+
+    const sumEl = root.querySelector('#pf-md-summary');
+    if (sumEl) {
+      const mt = calcDailyMetrics(barRows);
+      if (mt) {
+        const srcTag = MODELV.dailySrc === 'paper' ? '纸面' : MODELV.dailySrc === 'live' ? '实盘' : '模型（回测+纸面）';
+        sumEl.textContent = `${srcTag} · ${barRows[0].day} → ${barRows[barRows.length - 1].day}（${mt.days} 天）· 累计 ${fmtPct(mt.ret_pct, 2)} · 盈利 ${mt.wins} 天 / 亏损 ${mt.losses} 天（胜率 ${mt.win_day_pct.toFixed(1)}%）· 最佳 ${fmtPct(mt.best_pct, 2)} · 最差 ${fmtPct(mt.worst_pct, 2)}`;
+      } else {
+        sumEl.textContent = '当前数据源暂无日结记录';
+      }
+    }
+
+    charts.pfDailyBar && charts.pfDailyBar.destroy();
+    const bCanvas = root.querySelector('#pf-daily-bar');
+    if (bCanvas && window.Chart && barRows.length) {
+      const tx = cssVar('--text-2') || '#52514e';
+      const grid = cssVar('--grid') || '#ebe9e4';
+      const longCol = cssVar('--long') || '#1baf7a';
+      const shortCol = cssVar('--short') || '#e34948';
+      charts.pfDailyBar = new Chart(bCanvas, {
+        type: 'bar',
+        data: {
+          labels: barRows.map(r => r.day.slice(5) + (r.intraday ? '*' : '')),
+          datasets: [{
+            label: '日收益率 (%)',
+            data: barRows.map(r => +(r.ret * 100).toFixed(3)),
+            backgroundColor: barRows.map(r => r.ret >= 0 ? (r.intraday ? longCol + '99' : longCol) : (r.intraday ? shortCol + '99' : shortCol)),
+            borderRadius: 2,
+          }],
+        },
+        options: {
+          animation: false,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                title: items => {
+                  const r = barRows[items[0].dataIndex];
+                  return `${r.day}${r.intraday ? '（盘中实时）' : ''} · ${r.seg}`;
+                },
+                label: c => {
+                  const r = barRows[c.dataIndex];
+                  return `日收益 ${(r.ret >= 0 ? '+' : '') + (r.ret * 100).toFixed(2)}%（${fmtU(r.pnl_u, 1)}）`;
+                },
+              },
+            },
+          },
+          scales: {
+            x: { ticks: { color: tx, maxRotation: 0, maxTicksLimit: 16 }, grid: { display: false } },
+            y: { ticks: { color: tx, callback: v => (+v).toFixed(1) + '%' }, grid: { color: grid } },
+          },
+        },
+      });
+    }
+    renderPfDailyHeat(root.querySelector('#pf-daily-heat'), srcRows, heatMonths);
+  }
+
+  function drawPfModelNavChart(root, state, bLegs, isTriRef, totalLbl) {
+    const canvas = root.querySelector('#pf-bt-plot');
+    if (!canvas) return;
+    let rows = state.modelRows;
+    if (MODELV.range === 'fwd') rows = state.modelRows.filter(r => r.day >= '2026-10-23');
+    else if (MODELV.range === 'paper') rows = state.paperExt;
+    else if (MODELV.range === '30d') rows = state.modelRows.slice(-30);
+    if (!rows.length) rows = state.modelRows.slice(-2);
+
+    const normBase = (MODELV.range === 'paper' && rows.length) ? (rows[0].nav / (1 + rows[0].ret) || 1.0) : 1.0;
+    const labels = rows.map(r => r.day + (r.intraday ? '*' : ''));
+    const btData = [], paperClosed = [], paperIntra = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const nv = r.nav / normBase;
+      const next = rows[i + 1];
+      const isP = r.seg === 'PAPER' || r.seg === 'INTRADAY';
+      const isI = r.seg === 'INTRADAY';
+      btData.push(!isP ? nv : null);
+      paperClosed.push((r.seg === 'PAPER' || (next && next.seg === 'PAPER')) ? nv : null);
+      paperIntra.push((isI || (next && next.seg === 'INTRADAY')) ? nv : null);
+    }
+
+    const ds = [
+      { _key: 'bt', label: '回测 (IS+FWD)', data: btData, borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2.2, pointRadius: 0, pointHoverRadius: 4, spanGaps: false },
+      { _key: 'paper', label: '按日纸面记录', data: paperClosed, borderColor: cssVar('--paper') || '#eb6834', borderWidth: 2.4, pointRadius: rows.length <= 45 ? 2.5 : 0, pointHoverRadius: 5, spanGaps: false },
+      { _key: 'intra', label: '今日盘中纸面', data: paperIntra, borderColor: cssVar('--paper') || '#eb6834', borderDash: [5, 4], borderWidth: 2.2, pointRadius: 3, pointHoverRadius: 5, spanGaps: false },
+    ];
+    const legCols = [
+      ['A3_M4a_Hold', 'a3', '#f59e0b', [4, 3]],
+      ['A2_M1_Hold', 'a2', cssVar('--long') || '#1baf7a', [3, 3]],
+      ['V0_M4a_Hold', 'v0', '#8b5cf6', [5, 4]],
+    ];
+    for (const [lk, key, col, dash] of legCols) {
+      const ld = state.legsDaily[lk];
+      if (!ld?.dayMap?.size) continue;
+      const rawVals = rows.map(r => ld.dayMap.get(r.day) ?? null);
+      if (rawVals.every(v => v == null)) continue;
+      const lBase = (MODELV.range === 'paper') ? (rawVals.find(v => v != null) || 1.0) : 1.0;
+      ds.push({
+        _key: key,
+        label: bLegs[lk]?.label || lk,
+        data: rawVals.map(v => v == null ? null : v / lBase),
+        borderColor: col,
+        borderWidth: 1.5,
+        borderDash: dash,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+        spanGaps: true,
+      });
+    }
+    charts.bt && charts.bt.destroy();
+    charts.bt = makeLineChart(canvas, labels, ds, {
+      tooltipFmt: c => {
+        if (c.raw == null) return null;
+        const r = rows[c.dataIndex];
+        return `${c.dataset.label}: ${(+c.raw).toFixed(4)}（${r.seg} · 日 ${(r.ret >= 0 ? '+' : '') + (r.ret * 100).toFixed(2)}%）`;
+      },
+    });
+  }
+
   function renderModel(el, feed) {
     const m = feed.model_ref;
     if (!m) {
       el.innerHTML = '<div class="card"><h2>模型参考</h2><div class="note">暂无 model_ref.json 数据。</div></div>';
       return;
     }
-    const capRef = +(m.capital_usd || 3500);
+    const state = buildModelDailyState(feed);
+    const capRef = state.capRef;
     const bm = m.backtest_metrics || {};
     const bLegs = m.backtest_legs || {};
-    const bd = m.backtest_daily || [];
-    const monthly = m.backtest_monthly_pct || {};
     const strats = m.paper_strategies || [];
+    const pm = state.paperMetrics;
 
     const metricCard = (label, x) => x ? `
       <div class="tile"><div class="k">${esc(label)}（${x.days}天）</div><div class="v">${fmtPct(x.ret_pct, 1)}</div>
       <div class="n">${fmtU(x.pnl_u, 1)} · 年化 ${fmtPct(x.ann_ret_pct, 0)} · 夏普 ${x.sharpe} · MDD ${fmtPct(x.mdd_pct, 1)}</div></div>` : '';
 
-    const legRow = (label, mx, highlight) => mx?.ALL ? `
+    const paperTile = pm ? `
+      <div class="tile"><div class="k">纸面日结（12-20起 · ${pm.days}天）</div><div class="v">${fmtPct(pm.ret_pct, 1)}</div>
+      <div class="n">胜率 ${pm.win_day_pct.toFixed(0)}% (${pm.wins}W${pm.losses}L) · 夏普 ${pm.sharpe ?? '—'} · MDD ${fmtPct(pm.mdd_pct, 1)}</div></div>` : '';
+
+    const legRow = (label, mx, legKey, highlight) => {
+      if (!mx?.ALL) return '';
+      const lpm = legKey ? state.legsDaily[legKey]?.metrics : pm;
+      return `
       <tr>
         <td>${highlight ? '<b>' + esc(label) + '</b>' : esc(label)}</td>
         <td>${fmtU(mx.IS?.pnl_u, 1)} (${fmtPct(mx.IS?.ret_pct, 1)})</td>
@@ -1450,8 +1822,10 @@
         <td>${highlight ? '<b>' + fmtU(mx.ALL.pnl_u, 1) + '</b>' : fmtU(mx.ALL.pnl_u, 1)} (${fmtPct(mx.ALL.ret_pct, 1)})</td>
         <td>${mx.ALL.sharpe}</td>
         <td>${fmtU(mx.ALL.mdd_u, 1)} (${fmtPct(mx.ALL.mdd_pct, 1)})</td>
-        <td>${fmtU(mx.ALL.worst_day_u, 1)}</td>
-      </tr>` : '';
+        <td>${lpm ? `${fmtPct(lpm.ret_pct, 1)} (${lpm.days}d)` : '—'}</td>
+        <td>${lpm ? `${lpm.sharpe ?? '—'} / ${fmtPct(lpm.mdd_pct, 1)}` : '—'}</td>
+      </tr>`;
+    };
 
     const srcBadge = s => {
       if (s.role === 'live_portfolio') return '<span class="badge g">原双腿</span>';
@@ -1463,37 +1837,64 @@
     };
     const isTriRef = Boolean(bLegs.A3_M4a_Hold);
     const totalLbl = isTriRef ? 'Tri-Leg 合计 (历史60+60+5U)' : 'Dual-Leg 合计 (50U+50U 估算)';
+    const statusLine = `完整日截至 ${state.lastClosedDay}（UTC）` +
+      (state.todayPaper ? ` · 今日盘中纸面 ${fmtPct(state.todayPaper.ret * 100, 2)}（*）` : '') +
+      ' · 每日自动随首尔真实 L2 纸面流续接更新（不自动改实盘模型权重）';
 
     el.innerHTML = `
       <div class="card">
-        <div class="row"><h2 style="margin:0">${esc(m.strategy_name)} · 106 天冻结回测估算（1000ms）</h2><span class="sub">${esc(m.backtest_window)}</span></div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <h2 style="margin:0">${esc(m.strategy_name)} · 模型日净值（每日自动续接）</h2>
+          <div class="seg" id="pf-mrange" style="margin-left:auto">
+            <button type="button" data-r="all" class="${MODELV.range === 'all' ? 'on' : ''}">全部</button>
+            <button type="button" data-r="fwd" class="${MODELV.range === 'fwd' ? 'on' : ''}">FWD+纸面</button>
+            <button type="button" data-r="paper" class="${MODELV.range === 'paper' ? 'on' : ''}">纸面以来</button>
+            <button type="button" data-r="30d" class="${MODELV.range === '30d' ? 'on' : ''}">近 30 天</button>
+          </div>
+        </div>
         <div class="note" style="margin-top:0;margin-bottom:12px">${esc(m.sizing_label)}</div>
         <div class="tiles" style="margin:0 0 14px">
           ${metricCard('IS 样本内', bm.IS)}
           ${metricCard('FWD 样本外', bm.FWD)}
-          ${metricCard('全样本合计', bm.ALL)}
+          ${metricCard('回测合计', bm.ALL)}
+          ${paperTile}
         </div>
         <div class="chart"><canvas id="pf-bt-plot"></canvas></div>
-        <div class="note">按 ${capRef.toFixed(0)}U 本金固定名义累计净值（1 + 累计盈亏 / ${capRef.toFixed(0)}U）；IS = 09-01 ~ 10-22，FWD = 10-23 ~ 12-15（严禁据此重拟合）。</div>
+        <div class="note">${esc(statusLine)}</div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <h2 style="margin:0">每日收益</h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-left:auto">
+            <div class="seg" id="pf-mdsrc">
+              <button type="button" data-s="model" class="${MODELV.dailySrc === 'model' ? 'on' : ''}">模型（回测+纸面）</button>
+              <button type="button" data-s="paper" class="${MODELV.dailySrc === 'paper' ? 'on' : ''}">纸面</button>
+              <button type="button" data-s="live" class="${MODELV.dailySrc === 'live' ? 'on' : ''}">实盘</button>
+            </div>
+            <div class="seg"><button type="button" id="pf-mdrecent" class="${MODELV.dailyMonth === 'recent30' ? 'on' : ''}">近 30 天</button></div>
+            <div style="display:flex;gap:4px;align-items:center">
+              <button type="button" id="pf-mdprev" class="lnk" title="上一月">‹</button>
+              <select id="pf-mdmonth" aria-label="选择月份" style="padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text)"></select>
+              <button type="button" id="pf-mdnext" class="lnk" title="下一月">›</button>
+            </div>
+          </div>
+        </div>
+        <div class="sub" id="pf-md-summary" style="margin:6px 0 8px"></div>
+        <div class="chart small" style="height:175px"><canvas id="pf-daily-bar"></canvas></div>
+        <div class="scroll" style="margin-top:12px"><table class="heat" id="pf-daily-heat"></table></div>
+        <div class="note">按 UTC 自然日（北京 08:00 切日）统计，* 表示今日盘中未收盘。实盘日收益按基金单位净值计算（已剔除出入金）；模型续接段随首尔加密流每日自动追加。</div>
       </div>
 
       ${Object.keys(bLegs).length ? `
       <div class="card">
-        <h2>106 天冻结回测估算分腿对比（${capRef.toFixed(0)}U 固定名义 · 1000ms）</h2>
+        <h2>106 天回测与纸面日结分腿对比（${capRef.toFixed(0)}U 基准 · 1000ms）</h2>
         <div class="scroll"><table>
-          <tr><th>组合 / 腿</th><th>IS 盈亏</th><th>IS S</th><th>FWD 盈亏</th><th>FWD S</th><th>ALL 盈亏</th><th>ALL S</th><th>ALL MDD</th><th>最差单日</th></tr>
-          ${legRow(totalLbl, bm, true)}
-          ${Object.values(bLegs).map(lg => legRow(lg.label, lg.metrics, false)).join('')}
+          <tr><th>组合 / 腿</th><th>IS 盈亏</th><th>IS S</th><th>FWD 盈亏</th><th>FWD S</th><th>ALL 盈亏</th><th>ALL S</th><th>ALL MDD</th><th>纸面日结</th><th>纸面 S / MDD</th></tr>
+          ${legRow(totalLbl, bm, null, true)}
+          ${Object.entries(bLegs).map(([lk, lg]) => legRow(lg.label, lg.metrics, lk, false)).join('')}
         </table></div>
       </div>` : ''}
-
-      <div class="card">
-        <h2>月度收益估算（固定名义占 ${capRef.toFixed(0)}U 本金）</h2>
-        <div class="scroll"><table>
-          <tr>${Object.keys(monthly).map(k => `<th>${esc(k)}</th>`).join('')}</tr>
-          <tr>${Object.values(monthly).map(v => `<td><b>${fmtPct(v, 1)}</b></td>`).join('')}</tr>
-        </table></div>
-      </div>
 
       <div class="card">
         <h2>L2 纸面净值估算（${isTriRef ? '三腿合计 + A3 / A2 / V0 分腿' : '双腿合计 + V0 / A2 分腿'}，${capRef.toFixed(0)}U 本金 · 12-20 起）</h2>
@@ -1527,26 +1928,46 @@
       </div>
     `;
 
-    if (bd.length) {
-      const ds = [
-        { label: totalLbl, data: bd.map(r => r[1]), borderColor: cssVar('--nav') || '#2a78d6', borderWidth: 2.3, pointRadius: 0, pointHoverRadius: 4 },
-      ];
-      if (bLegs.A3_M4a_Hold?.daily_nav?.length === bd.length) {
-        ds.push({ label: bLegs.A3_M4a_Hold.label || 'A3_M4a_Hold (历史60U)', data: bLegs.A3_M4a_Hold.daily_nav, borderColor: '#f59e0b', borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 });
-      }
-      if (bLegs.A2_M1_Hold?.daily_nav?.length === bd.length) {
-        ds.push({ label: bLegs.A2_M1_Hold.label || 'A2_M1_Hold (历史60U)', data: bLegs.A2_M1_Hold.daily_nav, borderColor: cssVar('--long') || '#1baf7a', borderWidth: 1.5, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
-      }
-      if (bLegs.V0_M4a_Hold?.daily_nav?.length === bd.length) {
-        ds.push({ label: bLegs.V0_M4a_Hold.label || 'V0_M4a_Hold', data: bLegs.V0_M4a_Hold.daily_nav, borderColor: '#eb6834', borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
-      }
-      charts.bt = makeLineChart(
-        el.querySelector('#pf-bt-plot'),
-        bd.map(r => r[2] || dayLabel(r[0])),
-        ds,
-        { tooltipFmt: c => `${c.dataset.label}: ${(+c.raw).toFixed(4)}` + (c.datasetIndex === 0 ? `（${bd[c.dataIndex][4]} · ${fmtU(bd[c.dataIndex][5], 2)}）` : '') }
-      );
-    }
+    drawPfModelNavChart(el, state, bLegs, isTriRef, totalLbl);
+    drawPfDailyCard(el, state);
+
+    el.querySelectorAll('#pf-mrange button').forEach(b => {
+      b.onclick = () => {
+        MODELV.range = b.dataset.r;
+        saveModelOpts();
+        el.querySelectorAll('#pf-mrange button').forEach(x => x.classList.toggle('on', x === b));
+        drawPfModelNavChart(el, state, bLegs, isTriRef, totalLbl);
+      };
+    });
+    el.querySelectorAll('#pf-mdsrc button').forEach(b => {
+      b.onclick = () => {
+        MODELV.dailySrc = b.dataset.s;
+        saveModelOpts();
+        el.querySelectorAll('#pf-mdsrc button').forEach(x => x.classList.toggle('on', x === b));
+        drawPfDailyCard(el, state);
+      };
+    });
+    const recBtn = el.querySelector('#pf-mdrecent');
+    if (recBtn) recBtn.onclick = () => { MODELV.dailyMonth = 'recent30'; saveModelOpts(); drawPfDailyCard(el, state); };
+    const mSel = el.querySelector('#pf-mdmonth');
+    if (mSel) mSel.onchange = e => { MODELV.dailyMonth = e.target.value; saveModelOpts(); drawPfDailyCard(el, state); };
+    const getMonths = () => {
+      const sr = MODELV.dailySrc === 'paper' ? state.paperPure : MODELV.dailySrc === 'live' ? state.liveRows : state.modelRows;
+      return [...new Set(sr.map(r => r.day.slice(0, 7)))].sort().reverse();
+    };
+    const pBtn = el.querySelector('#pf-mdprev');
+    if (pBtn) pBtn.onclick = () => {
+      const ms = getMonths(); if (!ms.length) return;
+      const i = MODELV.dailyMonth === 'recent30' ? 0 : ms.indexOf(MODELV.dailyMonth);
+      MODELV.dailyMonth = ms[Math.min(ms.length - 1, i + 1)];
+      saveModelOpts(); drawPfDailyCard(el, state);
+    };
+    const nBtn = el.querySelector('#pf-mdnext');
+    if (nBtn) nBtn.onclick = () => {
+      const ms = getMonths(); if (!ms.length) return;
+      const i = ms.indexOf(MODELV.dailyMonth);
+      if (i > 0) { MODELV.dailyMonth = ms[i - 1]; saveModelOpts(); drawPfDailyCard(el, state); }
+    };
 
     const { paperRaw, a3Raw, a2Raw, v0Raw } = buildTrackSeries(feed);
     const pTotalCanvas = el.querySelector('#pf-paper-total-plot');

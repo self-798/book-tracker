@@ -224,7 +224,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
       <label><input type="checkbox" data-card="track-card" checked> 纸面跟踪图</label>
       <label><input type="checkbox" data-card="timeline-card" checked> 今日事件</label>
       <label><input type="checkbox" data-card="perf-card" checked> 绩效报告</label>
-      <label><input type="checkbox" data-card="monthly-card" checked> 月度收益</label>
+      <label><input type="checkbox" data-card="monthly-card" checked> 每日收益</label>
       <label><input type="checkbox" data-card="intraday-card" checked> 盘中模型估算</label>
       <label><input type="checkbox" data-card="acct-card" checked> 账户总览</label>
     </div>
@@ -350,7 +350,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <div class="chart small"><canvas id="hist"></canvas></div>
         <h3 style="font-size:14px;margin:18px 0 6px">前 5 大回撤</h3>
         <div class="scroll"><table id="perf-dd"></table></div>
-        <h3 style="font-size:14px;margin:18px 0 6px">月度收益热力图</h3>
+        <h3 style="font-size:14px;margin:18px 0 6px">近期每日收益热力图（近 2 个月，更多月份见下方「每日收益」卡片）</h3>
         <div class="scroll"><table id="perf-heat" class="heat"></table></div>
       </div>
       <div id="perf-short"><div class="scroll" style="max-height:320px;overflow-y:auto"><table id="perf-daily"></table></div></div>
@@ -537,8 +537,25 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
     </div>
 
     <div class="card" id="monthly-card">
-      <h2>月度收益</h2>
-      <div class="scroll"><table id="mtab"></table></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <h2 style="margin:0">每日收益</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-left:auto">
+          <div class="seg" id="md-src" hidden>
+            <button type="button" data-s="model" class="on">模型（回测+纸面）</button>
+            <button type="button" data-s="live">实盘</button>
+          </div>
+          <div class="seg"><button type="button" id="md-recent" class="on">近 30 天</button></div>
+          <div style="display:flex;gap:4px;align-items:center">
+            <button type="button" id="md-prev" class="lnk" title="上一月">‹</button>
+            <select id="md-month" aria-label="选择月份" style="padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text)"></select>
+            <button type="button" id="md-next" class="lnk" title="下一月">›</button>
+          </div>
+        </div>
+      </div>
+      <div class="sub" id="md-summary" style="margin:6px 0 8px"></div>
+      <div class="chart small" style="height:175px"><canvas id="mday-bar"></canvas></div>
+      <div class="scroll" style="margin-top:12px"><table id="mtab" class="heat"></table></div>
+      <div class="note">默认展示最近 30 天（* 表示当日盘中估算），可点「‹ / ›」或下拉框切换任意历史月份。</div>
     </div>
 
     <footer>
@@ -2048,12 +2065,9 @@ function drawPerf() {
     charts.hist = new Chart($('#hist'), { type: 'bar', data: { labels: H.counts.map((_, i) => ((H.lo + (i + .5) * w) * 100).toFixed(2) + '%'), datasets: [{ data: H.counts, backgroundColor: H.counts.map((_, i) => H.lo + (i + .5) * w >= 0 ? css('--long') : css('--short')), borderRadius: 2 }] },
       options: { ...base0, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => c.raw + ' 天' } } } } });
     $('#perf-dd').innerHTML = '<tr><th>开始</th><th>谷底</th><th>恢复</th><th>深度</th><th>持续（交易日）</th></tr>' + (B.top_dd || []).map(d => `<tr><td>${d.start}</td><td>${d.trough}</td><td>${d.recover || '未恢复'}</td><td>${pct(d.depth, 2)}</td><td>${d.days}</td></tr>`).join('');
-    const years = [...new Set(Object.keys(B.monthly).map(k => k.slice(0, 4)))].sort().reverse();
-    const cell = v => { if (v == null) return '<td>—</td>'; const a = Math.min(1, Math.abs(v) / 0.03); const col = v >= 0 ? css('--long') : css('--short'); return `<td style="background:${col}${Math.round(a * 0.55 * 255).toString(16).padStart(2, '0')}">${(v * 100).toFixed(1)}</td>`; };
-    $('#perf-heat').innerHTML = '<tr><th>年</th>' + Array.from({ length: 12 }, (_, i) => `<th>${i + 1}月</th>`).join('') + '<th>全年</th></tr>' + years.map(y => {
-      const ms = Array.from({ length: 12 }, (_, i) => B.monthly[`${y}-${String(i + 1).padStart(2, '0')}`]);
-      const yr = ms.filter(v => v != null).reduce((e, v) => e * (1 + v), 1) - 1;
-      return `<tr><td>${y}</td>${ms.map(cell).join('')}<td><b>${(yr * 100).toFixed(1)}%</b></td></tr>`; }).join('');
+    const dailySrcRows = (B.daily || []).map(([d, r]) => ({ day: d, ret: +r }));
+    const dMonths = [...new Set(dailySrcRows.map(x => x.day.slice(0, 7)))].sort().reverse().slice(0, 2);
+    renderDailyHeatTable($('#perf-heat'), dailySrcRows, dMonths, 0.015);
   } else if (B) {
     // Each day converts at the order base in force that day, so a capital change never rescales earlier rows.
     const baseAt = t => { if (FEED?.__t2) return FEED.__t2.base; const h = SZ().history || []; let b = h.length ? +h[0].base : SZ().base; for (const x of h) if (x.from <= t) b = +x.base; return b; };
@@ -2095,17 +2109,149 @@ function drawHistory() {
   $('#histtab').innerHTML = `<tr><th>目标日</th>${C.map(c => `<th>${c} 合计</th>`).join('')}<th>FADE00 规模</th><th>生成时间</th></tr>` +
     H.map(h => `<tr><td>${h.target_day}</td>${C.map(c => `<td>${pct((+h['daily_' + c]) + (+h['cta4h_' + c] || 0))}</td>`).join('')}<td>${pct(+h.fade00_size, 1)}</td><td>${bj(String(h.run_at).replace(' UTC', 'Z').replace(' ', 'T'))}</td></tr>`).join('');
 }
+const DAILY_CARD_PREFS = (() => {
+  try { return JSON.parse(localStorage.getItem('v6_daily_card_v1') || '{}') || {}; } catch (e) { return {}; }
+})();
+function saveDailyCardPrefs() {
+  try { localStorage.setItem('v6_daily_card_v1', JSON.stringify(DAILY_CARD_PREFS)); } catch (e) {}
+}
+function dimUtc(ym) {
+  const [y, mo] = ym.split('-').map(Number);
+  return new Date(Date.UTC(y, mo, 0)).getUTCDate();
+}
+function renderDailyHeatTable(el, rows, months, scaleFloor) {
+  if (!el) return;
+  if (!months.length) { el.innerHTML = '<tr><td>暂无数据</td></tr>'; return; }
+  const maxDay = months.length === 1 ? dimUtc(months[0]) : 31;
+  const byYm = new Map();
+  const visAbs = [];
+  for (const r of rows) {
+    const ym = r.day.slice(0, 7), d = +r.day.slice(8, 10);
+    if (!byYm.has(ym)) byYm.set(ym, new Map());
+    byYm.get(ym).set(d, r);
+    if (months.includes(ym)) visAbs.push(Math.abs(r.ret));
+  }
+  const scale = Math.max(scaleFloor || 0.015, ...visAbs);
+  const longC = css('--long') || '#1baf7a', shortC = css('--short') || '#e34948';
+  el.innerHTML = '<tr><th>年月</th>' + Array.from({ length: maxDay }, (_, i) => `<th>${i + 1}</th>`).join('') + '<th>当月合计</th></tr>' +
+    months.map(ym => {
+      const dm = byYm.get(ym) || new Map(), dim = dimUtc(ym);
+      let prod = 1, cnt = 0;
+      const cells = Array.from({ length: maxDay }, (_, i) => {
+        const d = i + 1;
+        if (d > dim) return '<td style="opacity:.3"></td>';
+        const it = dm.get(d);
+        if (!it) return '<td style="color:var(--muted)">—</td>';
+        prod *= (1 + it.ret); cnt++;
+        const a = Math.min(1, Math.abs(it.ret) / scale);
+        const col = it.ret >= 0 ? longC : shortC;
+        const alpha = Math.round((0.12 + a * 0.48) * 255).toString(16).padStart(2, '0');
+        const tip = `${it.day}${it.intraday ? ' (盘中估算)' : ''} · ${pct(it.ret, 2)}${it.seg ? ' · ' + it.seg : ''}`;
+        return `<td title="${esc(tip)}" style="background:${col}${alpha};white-space:nowrap;font-variant-numeric:tabular-nums">${(it.ret * 100).toFixed(1)}${it.intraday ? '*' : ''}</td>`;
+      }).join('');
+      const tot = cnt ? `<b>${pct(prod - 1, 1)}</b>` : '—';
+      return `<tr><td style="white-space:nowrap"><b>${ym}</b></td>${cells}<td>${tot}</td></tr>`;
+    }).join('');
+}
 function drawMonthly() {
-  const m = {};
-  for (const [d, r] of DATA.nav) { const y = d.slice(0, 4), mo = +d.slice(5, 7); m[y] = m[y] || {}; m[y][mo] = (m[y][mo] || 1) * (1 + r); }
-  const ys = Object.keys(m).sort().reverse();
-  $('#mtab').innerHTML = `<tr><th>年</th>${[...Array(12)].map((_, i) => `<th>${i + 1}月</th>`).join('')}<th>全年</th></tr>` +
-    ys.map(y => { let t = 1; const cells = [...Array(12)].map((_, i) => { const v = m[y][i + 1]; if (v == null) return '<td class="mcell">—</td>'; t *= v; return `<td class="mcell">${pct(v - 1, 1)}</td>`; });
-      return `<tr><td>${y}</td>${cells.join('')}<td class="mcell"><b>${pct(t - 1, 1)}</b></td></tr>`; }).join('');
+  const key = DATA.strategy || STRAT || 'KEEL';
+  const pref = DAILY_CARD_PREFS[key] || (DAILY_CARD_PREFS[key] = { src: 'model', month: 'recent30' });
+  const liveDailyRaw = FEED?.perf?.live?.daily || [];
+  const srcWrap = $('#md-src');
+  if (srcWrap) srcWrap.hidden = !liveDailyRaw.length;
+  if (!liveDailyRaw.length && pref.src === 'live') pref.src = 'model';
+
+  let rows = [];
+  if (pref.src === 'live' && liveDailyRaw.length) {
+    rows = liveDailyRaw.map(([d, r]) => ({ day: d, ret: +r, seg: '实盘', intraday: false }));
+  } else {
+    rows = (DATA.nav || []).map(([d, r, seg]) => ({ day: d, ret: +r, seg: seg === 'paper' ? '纸面' : '回测', intraday: false }));
+    const est = (typeof completeIntradayEstimate === 'function') ? completeIntradayEstimate() : null;
+    if (est && est.model?.trade_day_utc && (!rows.length || est.model.trade_day_utc > rows[rows.length - 1].day)) {
+      rows.push({ day: est.model.trade_day_utc, ret: est.factor - 1, seg: '盘中估算', intraday: true });
+    }
+  }
+  const months = [...new Set(rows.map(r => r.day.slice(0, 7)))].sort().reverse();
+  if (pref.month !== 'recent30' && !months.includes(pref.month)) pref.month = 'recent30';
+
+  if (srcWrap) {
+    srcWrap.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('on', b.dataset.s === pref.src);
+      b.onclick = () => { pref.src = b.dataset.s; saveDailyCardPrefs(); drawMonthly(); };
+    });
+  }
+  const recBtn = $('#md-recent'), sel = $('#md-month'), prevBtn = $('#md-prev'), nextBtn = $('#md-next');
+  if (sel) {
+    sel.innerHTML = months.map(ym => `<option value="${ym}"${pref.month === ym ? ' selected' : ''}>${ym}</option>`).join('');
+    sel.disabled = !months.length;
+    sel.onchange = e => { pref.month = e.target.value; saveDailyCardPrefs(); drawMonthly(); };
+  }
+  if (recBtn) {
+    recBtn.classList.toggle('on', pref.month === 'recent30');
+    recBtn.onclick = () => { pref.month = 'recent30'; saveDailyCardPrefs(); drawMonthly(); };
+  }
+  const curIdx = pref.month === 'recent30' ? 0 : months.indexOf(pref.month);
+  if (prevBtn) {
+    prevBtn.disabled = !months.length || curIdx >= months.length - 1;
+    prevBtn.onclick = () => { if (!months.length) return; pref.month = months[Math.min(months.length - 1, curIdx + 1)]; saveDailyCardPrefs(); drawMonthly(); };
+  }
+  if (nextBtn) {
+    nextBtn.disabled = !months.length || pref.month === 'recent30' || curIdx <= 0;
+    nextBtn.onclick = () => { if (curIdx > 0) { pref.month = months[curIdx - 1]; saveDailyCardPrefs(); drawMonthly(); } };
+  }
+
+  let barRows = [], heatMonths = [];
+  if (pref.month === 'recent30') {
+    barRows = rows.slice(-30);
+    heatMonths = [...new Set(barRows.map(r => r.day.slice(0, 7)))].sort().reverse();
+  } else {
+    barRows = rows.filter(r => r.day.slice(0, 7) === pref.month);
+    heatMonths = [pref.month];
+  }
+  const sumEl = $('#md-summary');
+  if (sumEl && barRows.length) {
+    const prod = barRows.reduce((e, r) => e * (1 + r.ret), 1) - 1;
+    const wins = barRows.filter(r => r.ret > 0).length, losses = barRows.filter(r => r.ret < 0).length;
+    const best = Math.max(...barRows.map(r => r.ret)), worst = Math.min(...barRows.map(r => r.ret));
+    sumEl.textContent = `${pref.src === 'live' ? '实盘' : '模型（回测+纸面）'} · ${barRows[0].day} → ${barRows[barRows.length - 1].day}（${barRows.length} 天）· 累计 ${pct(prod, 2)} · 盈利 ${wins} 天 / 亏损 ${losses} 天（胜率 ${(wins / barRows.length * 100).toFixed(1)}%）· 最佳 ${pct(best, 2)} · 最差 ${pct(worst, 2)}`;
+  } else if (sumEl) sumEl.textContent = '暂无日收益数据';
+
+  charts.mdayBar && charts.mdayBar.destroy();
+  const bCanvas = $('#mday-bar');
+  if (bCanvas && window.Chart && barRows.length) {
+    const tx = css('--text-2'), grid = css('--grid'), longC = css('--long'), shortC = css('--short');
+    charts.mdayBar = new Chart(bCanvas, {
+      type: 'bar',
+      data: {
+        labels: barRows.map(r => r.day.slice(5) + (r.intraday ? '*' : '')),
+        datasets: [{
+          label: '日收益 (%)',
+          data: barRows.map(r => +(r.ret * 100).toFixed(3)),
+          backgroundColor: barRows.map(r => r.ret >= 0 ? (r.intraday ? longC + '99' : longC) : (r.intraday ? shortC + '99' : shortC)),
+          borderRadius: 2,
+        }],
+      },
+      options: {
+        animation: false, maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: { callbacks: {
+            title: items => { const r = barRows[items[0].dataIndex]; return `${r.day}${r.intraday ? '（盘中估算）' : ''} · ${r.seg}`; },
+            label: c => `日收益 ${pct(barRows[c.dataIndex].ret, 2)}`,
+          } },
+        },
+        scales: {
+          x: { ticks: { color: tx, maxRotation: 0, maxTicksLimit: 16 }, grid: { display: false } },
+          y: { ticks: { color: tx, callback: v => (+v).toFixed(1) + '%' }, grid: { color: grid } },
+        },
+      },
+    });
+  }
+  renderDailyHeatTable($('#mtab'), rows, heatMonths, 0.015);
 }
 
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 62;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 63;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
@@ -2163,7 +2309,7 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
-<script src="pf-view.js?v=62" defer></script>
+<script src="pf-view.js?v=63" defer></script>
 <script src="public-nav.js?v=44" defer></script>
 </body>
 </html>
