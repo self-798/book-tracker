@@ -123,12 +123,23 @@
 
   let charts = {};
   const LIVEV = { range: 'all', from: null, to: null, step: 0, pnl: true, dd: true };
-  const TRACKV = { range: 'all', from: null, to: null, live: true, a3: true, a2: true, v0: true };
+  const TRACKV = { range: 'all', from: null, to: null, layout: 'split', tri: true, live: true, a3: true, a2: true, v0: true };
+  let HIDDEN_SERIES = {};
   try {
     const o = JSON.parse(localStorage.getItem('pf_live_opts_v2') || '{}');
     if (typeof o.pnl === 'boolean') LIVEV.pnl = o.pnl;
     if (typeof o.dd === 'boolean') LIVEV.dd = o.dd;
     if (typeof o.step === 'number') LIVEV.step = o.step;
+  } catch {}
+  try {
+    const t = JSON.parse(localStorage.getItem('pf_track_opts_v2') || '{}');
+    for (const k of ['tri', 'live', 'a3', 'a2', 'v0']) if (typeof t[k] === 'boolean') TRACKV[k] = t[k];
+    if (['split', 'legs3', 'single'].includes(t.layout)) TRACKV.layout = t.layout;
+    if (['1d', '1w', 'all'].includes(t.range)) TRACKV.range = t.range;
+  } catch {}
+  try {
+    const h = JSON.parse(localStorage.getItem('pf_hidden_series_v1') || '{}');
+    if (h && typeof h === 'object') HIDDEN_SERIES = h;
   } catch {}
   let activeDetail = null;
   let lastFeedRef = null;
@@ -136,6 +147,45 @@
 
   function saveLiveOpts() {
     try { localStorage.setItem('pf_live_opts_v2', JSON.stringify({ pnl: LIVEV.pnl, dd: LIVEV.dd, step: LIVEV.step })); } catch {}
+  }
+  function saveTrackOpts() {
+    try {
+      localStorage.setItem('pf_track_opts_v2', JSON.stringify({
+        range: TRACKV.range, layout: TRACKV.layout,
+        tri: TRACKV.tri, live: TRACKV.live, a3: TRACKV.a3, a2: TRACKV.a2, v0: TRACKV.v0,
+      }));
+    } catch {}
+  }
+  function seriesKey(canvas, ds) {
+    return `${canvas?.id || 'c'}::${ds?._key || ds?._kind || ds?.label || ''}`;
+  }
+  function isSeriesHidden(key) {
+    return !!HIDDEN_SERIES[key];
+  }
+  function setSeriesHidden(key, hidden) {
+    if (!key) return;
+    if (hidden) HIDDEN_SERIES[key] = true;
+    else delete HIDDEN_SERIES[key];
+    try { localStorage.setItem('pf_hidden_series_v1', JSON.stringify(HIDDEN_SERIES)); } catch {}
+  }
+  function applyHiddenState(canvas, datasets) {
+    return datasets.map(ds => {
+      const k = seriesKey(canvas, ds);
+      if (ds.hidden == null && isSeriesHidden(k)) return { ...ds, hidden: true };
+      return ds;
+    });
+  }
+  function legendClickHandler(canvas) {
+    return (e, legendItem, legend) => {
+      const idx = legendItem.datasetIndex;
+      const ci = legend.chart;
+      const ds = ci.data.datasets[idx];
+      const nextVis = !ci.isDatasetVisible(idx);
+      ci.setDatasetVisibility(idx, nextVis);
+      ci.update();
+      setSeriesHidden(seriesKey(canvas, ds), !nextVis);
+      if (typeof ds?._onToggle === 'function') ds._onToggle(nextVis);
+    };
   }
 
   let bookTimer;
@@ -388,9 +438,10 @@
     const grid = cssVar('--grid') || '#ebe9e4';
     const tx = cssVar('--text-2') || '#52514e';
     const spanMs = Math.max(1, (xMax ?? 1) - (xMin ?? 0));
+    const dsNorm = applyHiddenState(canvas, datasets);
     return new Chart(canvas, {
       type: 'line',
-      data: { datasets },
+      data: { datasets: dsNorm },
       options: {
         animation: false,
         maintainAspectRatio: false,
@@ -398,7 +449,11 @@
         normalized: false,
         interaction: { mode: 'nearest', axis: 'x', intersect: false },
         plugins: {
-          legend: { display: datasets.length > 1, labels: { color: tx, boxWidth: 12 } },
+          legend: {
+            display: opts.showLegend !== undefined ? opts.showLegend : dsNorm.length > 1,
+            labels: { color: tx, boxWidth: 12 },
+            onClick: legendClickHandler(canvas),
+          },
           ...(opts.iterAt?.length ? { iterLine: { at: opts.iterAt } } : {}),
           tooltip: {
             callbacks: {
@@ -435,15 +490,20 @@
     if (!canvas || !window.Chart) return null;
     const grid = cssVar('--grid') || '#ebe9e4';
     const tx = cssVar('--text-2') || '#52514e';
+    const dsNorm = applyHiddenState(canvas, datasets);
     return new Chart(canvas, {
       type: 'line',
-      data: { labels, datasets },
+      data: { labels, datasets: dsNorm },
       options: {
         animation: false,
         maintainAspectRatio: false,
         interaction: { mode: 'index', intersect: false },
         plugins: {
-          legend: { display: datasets.length > 1, labels: { color: tx, boxWidth: 12 } },
+          legend: {
+            display: dsNorm.length > 1,
+            labels: { color: tx, boxWidth: 12 },
+            onClick: legendClickHandler(canvas),
+          },
           tooltip: {
             callbacks: {
               label: ctx => opts.tooltipFmt ? opts.tooltipFmt(ctx) : `${ctx.dataset.label || ''}: ${(+ctx.raw).toFixed(4)}`,
@@ -569,94 +629,136 @@
     const v0Win = v0Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const a2Win = a2Raw.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
     const lWin = liveOnPaper.filter(p => p.t >= xMin - 864e5 && p.t <= xMax);
-    const flowMap = getFlowMap(feed);
     const markerTimes = markers.map(m => m.t).filter(t => t >= xMin && t <= xMax);
-    const datasets = [];
     const paperLbl = feed.model_ref?.paper_label || '三腿合计纸面';
-    if (pWin.length) {
-      datasets.push({
-        _kind: 'tri',
-        label: paperLbl,
-        data: pWin.map(p => ({ x: p.t, y: p.nav })),
-        borderColor: cssVar('--paper') || '#eb6834',
-        borderWidth: 2,
-        pointRadius: 0,
-        pointHoverRadius: 4,
-      });
-    }
-    if (TRACKV.a3 && a3Win.length) {
-      datasets.push({
-        _kind: 'a3',
-        label: 'A3_M4a_Hold 纸面 (历史60U)',
-        data: a3Win.map(p => ({ x: p.t, y: p.nav })),
-        borderColor: '#f59e0b',
-        borderWidth: 1.6,
-        borderDash: [4, 3],
-        pointRadius: 0,
-        pointHoverRadius: 4,
-      });
-    }
-    if (TRACKV.a2 && a2Win.length) {
-      datasets.push({
-        _kind: 'a2',
-        label: 'A2_M1_Hold 纸面 (历史60U)',
-        data: a2Win.map(p => ({ x: p.t, y: p.nav })),
-        borderColor: '#8b5cf6',
-        borderWidth: 1.6,
-        borderDash: [3, 3],
-        pointRadius: 0,
-        pointHoverRadius: 4,
-      });
-    }
-    if (TRACKV.v0 && v0Win.length) {
-      datasets.push({
-        _kind: 'v0',
-        label: 'V0_M4a_Hold 纸面 (固定30U 估算)',
-        data: v0Win.map(p => ({ x: p.t, y: p.nav })),
-        borderColor: '#2a78d6',
-        borderWidth: 1.6,
-        borderDash: [5, 4],
-        pointRadius: 0,
-        pointHoverRadius: 4,
-      });
-    }
-    if (TRACKV.live && lWin.length) {
-      datasets.push({
-        _kind: 'live',
-        label: '实盘（15m 结算，衔接第一单起）',
-        data: lWin.map(p => ({ x: p.t, y: p.trackNav })),
-        borderColor: cssVar('--long') || '#1baf7a',
-        borderWidth: 2,
-        pointRadius: 0,
-        pointHoverRadius: 4,
-      });
-    }
+    const layout = TRACKV.layout || 'split';
 
-    charts.track && charts.track.destroy();
-    charts.trackDd && charts.trackDd.destroy();
-    charts.track = makeTimeChart(canvas, datasets, xMin, xMax, {
-      iterAt: markerTimes,
-      tooltipFmt: c => {
-        const k = c.dataset._kind;
-        if (k === 'live' && lWin[c.dataIndex]) {
-          const p = lWin[c.dataIndex];
-          if (p.outcome === 'FLOW') {
-            return `资金划转 · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
-          }
-          return `实盘 R${p.idx} ${p.outcome || '起点'} · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
-        }
-        if (k === 'a3') return `A3_M4a_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
-        if (k === 'a2') return `A2_M1_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
-        if (k === 'v0') return `V0_M4a_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
-        return `三腿合计纸面 ${(+c.parsed.y).toFixed(4)}`;
-      },
-      afterLabel: c => {
-        if (c.dataset._kind === 'live' && lWin[c.dataIndex]) {
-          return nearestMarkerText(lWin[c.dataIndex].t, markers, lWin);
-        }
-        return '';
-      },
+    const syncTrackCheckbox = (id, key) => vis => {
+      TRACKV[key] = vis;
+      saveTrackOpts();
+      const cb = document.getElementById(id);
+      if (cb) cb.checked = vis;
+    };
+
+    const mkTriDs = () => ({
+      _kind: 'tri', _key: 'tri', _onToggle: syncTrackCheckbox('pf-tshow-tri', 'tri'),
+      label: paperLbl,
+      data: pWin.map(p => ({ x: p.t, y: p.nav })),
+      borderColor: cssVar('--paper') || '#eb6834',
+      borderWidth: 2.1,
+      pointRadius: 0,
+      pointHoverRadius: 4,
     });
+    const mkLiveDs = () => ({
+      _kind: 'live', _key: 'live', _onToggle: syncTrackCheckbox('pf-tshow-live', 'live'),
+      label: '实盘（15m 结算，衔接第一单起）',
+      data: lWin.map(p => ({ x: p.t, y: p.trackNav })),
+      borderColor: cssVar('--long') || '#1baf7a',
+      borderWidth: 2.1,
+      pointRadius: 0,
+      pointHoverRadius: 4,
+    });
+    const mkA3Ds = () => ({
+      _kind: 'a3', _key: 'a3', _onToggle: syncTrackCheckbox('pf-tshow-a3', 'a3'),
+      label: 'A3_M4a_Hold 纸面 (历史60U)',
+      data: a3Win.map(p => ({ x: p.t, y: p.nav })),
+      borderColor: '#f59e0b',
+      borderWidth: 1.7,
+      borderDash: layout === 'single' ? [4, 3] : [],
+      pointRadius: 0,
+      pointHoverRadius: 4,
+    });
+    const mkA2Ds = () => ({
+      _kind: 'a2', _key: 'a2', _onToggle: syncTrackCheckbox('pf-tshow-a2', 'a2'),
+      label: 'A2_M1_Hold 纸面 (历史60U)',
+      data: a2Win.map(p => ({ x: p.t, y: p.nav })),
+      borderColor: '#8b5cf6',
+      borderWidth: 1.7,
+      borderDash: layout === 'single' ? [3, 3] : [],
+      pointRadius: 0,
+      pointHoverRadius: 4,
+    });
+    const mkV0Ds = () => ({
+      _kind: 'v0', _key: 'v0', _onToggle: syncTrackCheckbox('pf-tshow-v0', 'v0'),
+      label: 'V0_M4a_Hold 纸面 (固定30U 估算)',
+      data: v0Win.map(p => ({ x: p.t, y: p.nav })),
+      borderColor: '#2a78d6',
+      borderWidth: 1.7,
+      borderDash: layout === 'single' ? [5, 4] : [],
+      pointRadius: 0,
+      pointHoverRadius: 4,
+    });
+
+    const mainDs = [];
+    if (TRACKV.tri && pWin.length) mainDs.push(mkTriDs());
+    if (layout === 'single') {
+      if (TRACKV.a3 && a3Win.length) mainDs.push(mkA3Ds());
+      if (TRACKV.a2 && a2Win.length) mainDs.push(mkA2Ds());
+      if (TRACKV.v0 && v0Win.length) mainDs.push(mkV0Ds());
+    }
+    if (TRACKV.live && lWin.length) mainDs.push(mkLiveDs());
+
+    for (const k of ['track', 'trackDd', 'trackLegs', 'trackA3', 'trackA2', 'trackV0']) {
+      if (charts[k]) { charts[k].destroy(); delete charts[k]; }
+    }
+    const trackTooltip = c => {
+      const k = c.dataset._kind;
+      if (k === 'live' && lWin[c.dataIndex]) {
+        const p = lWin[c.dataIndex];
+        if (p.outcome === 'FLOW') {
+          return `资金划转 · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
+        }
+        return `实盘 R${p.idx} ${p.outcome || '起点'} · 单位净值 ${p.nav.toFixed(4)}（衔接 ${p.trackNav.toFixed(4)}）`;
+      }
+      if (k === 'a3') return `A3_M4a_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
+      if (k === 'a2') return `A2_M1_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
+      if (k === 'v0') return `V0_M4a_Hold 纸面 ${(+c.parsed.y).toFixed(4)}`;
+      return `三腿合计纸面 ${(+c.parsed.y).toFixed(4)}`;
+    };
+    const trackAfterLabel = c => (c.dataset._kind === 'live' && lWin[c.dataIndex]) ? nearestMarkerText(lWin[c.dataIndex].t, markers, lWin) : '';
+
+    charts.track = makeTimeChart(canvas, mainDs, xMin, xMax, {
+      iterAt: markerTimes,
+      tooltipFmt: trackTooltip,
+      afterLabel: trackAfterLabel,
+    });
+
+    const legsWrap = document.getElementById('pf-track-legs-wrap');
+    const legs3Wrap = document.getElementById('pf-track-legs3-wrap');
+    if (legsWrap) legsWrap.hidden = layout !== 'split';
+    if (legs3Wrap) legs3Wrap.hidden = layout !== 'legs3';
+
+    if (layout === 'split') {
+      const lc = document.getElementById('pf-track-legs-plot');
+      const lds = [];
+      if (TRACKV.a3 && a3Win.length) lds.push(mkA3Ds());
+      if (TRACKV.a2 && a2Win.length) lds.push(mkA2Ds());
+      if (TRACKV.v0 && v0Win.length) lds.push(mkV0Ds());
+      if (lc && lds.length) {
+        charts.trackLegs = makeTimeChart(lc, lds, xMin, xMax, {
+          iterAt: markerTimes,
+          showLegend: true,
+          tooltipFmt: trackTooltip,
+        });
+      }
+    } else if (layout === 'legs3') {
+      const map3 = [
+        ['trackA3', 'pf-track-a3', TRACKV.a3 && a3Win.length ? [mkA3Ds()] : []],
+        ['trackA2', 'pf-track-a2', TRACKV.a2 && a2Win.length ? [mkA2Ds()] : []],
+        ['trackV0', 'pf-track-v0', TRACKV.v0 && v0Win.length ? [mkV0Ds()] : []],
+      ];
+      for (const [ck, cid, ds3] of map3) {
+        const el3 = document.getElementById(cid);
+        if (el3?.parentElement?.parentElement) el3.parentElement.parentElement.hidden = !ds3.length;
+        if (el3 && ds3.length) {
+          charts[ck] = makeTimeChart(el3, ds3, xMin, xMax, {
+            iterAt: markerTimes,
+            showLegend: false,
+            tooltipFmt: trackTooltip,
+          });
+        }
+      }
+    }
 
     let pk = -Infinity;
     const ddData = paperRaw.filter(p => p.t >= xMin && p.t <= xMax).map(p => {
@@ -808,16 +910,23 @@
       </div>
 
       <div class="card">
-        <div class="row">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
           <h2 style="margin:0">跟踪以来（真实 L2 纸面 + 实盘）</h2>
-          <div class="seg" id="pf-trange">
-            <button type="button" data-t="1d" class="${TRACKV.range === '1d' ? 'on' : ''}">1 天</button>
-            <button type="button" data-t="1w" class="${TRACKV.range === '1w' ? 'on' : ''}">1 周</button>
-            <button type="button" data-t="all" class="${TRACKV.range === 'all' ? 'on' : ''}">纸面以来</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-left:auto">
+            <div class="seg" id="pf-tlayout">
+              <button type="button" data-l="split" class="${TRACKV.layout === 'split' ? 'on' : ''}">主图+分腿</button>
+              <button type="button" data-l="legs3" class="${TRACKV.layout === 'legs3' ? 'on' : ''}">每腿单图</button>
+              <button type="button" data-l="single" class="${TRACKV.layout === 'single' ? 'on' : ''}">合并同图</button>
+            </div>
+            <div class="seg" id="pf-trange">
+              <button type="button" data-t="1d" class="${TRACKV.range === '1d' ? 'on' : ''}">1 天</button>
+              <button type="button" data-t="1w" class="${TRACKV.range === '1w' ? 'on' : ''}">1 周</button>
+              <button type="button" data-t="all" class="${TRACKV.range === 'all' ? 'on' : ''}">纸面以来</button>
+            </div>
           </div>
         </div>
         <div class="legend" style="margin-bottom:6px">
-          <span><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '三腿合计纸面')}</span>
+          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-tri" ${TRACKV.tri ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '三腿合计纸面')}</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a3" ${TRACKV.a3 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#f59e0b"></i>A3_M4a_Hold (历史60U)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a2" ${TRACKV.a2 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#8b5cf6"></i>A2_M1_Hold (历史60U)</label>
           <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-v0" ${TRACKV.v0 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#2a78d6"></i>V0_M4a_Hold (固定30U 估算)</label>
@@ -827,6 +936,15 @@
         ${renderMarkerTable(getEventMarkers(feed), 'pf-tev')}
         <div class="sub" id="pf-track-meta" style="margin-bottom:6px"></div>
         <div class="chart"><canvas id="pf-track-plot"></canvas></div>
+        <div id="pf-track-legs-wrap" ${TRACKV.layout === 'split' ? '' : 'hidden'} style="margin-top:12px">
+          <div class="sub" style="margin:0 0 4px">分腿纸面（独立纵轴，点图例可隐藏并自动记住）</div>
+          <div class="chart small" style="height:190px"><canvas id="pf-track-legs-plot"></canvas></div>
+        </div>
+        <div id="pf-track-legs3-wrap" ${TRACKV.layout === 'legs3' ? '' : 'hidden'} style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
+          <div><div class="sub" style="margin:0 0 4px">A3_M4a_Hold 纸面</div><div class="chart small" style="height:165px"><canvas id="pf-track-a3"></canvas></div></div>
+          <div><div class="sub" style="margin:0 0 4px">A2_M1_Hold 纸面</div><div class="chart small" style="height:165px"><canvas id="pf-track-a2"></canvas></div></div>
+          <div><div class="sub" style="margin:0 0 4px">V0_M4a_Hold 纸面 (固定30U)</div><div class="chart small" style="height:165px"><canvas id="pf-track-v0"></canvas></div></div>
+        </div>
         <div class="sub" style="margin:10px 0 4px">纸面回撤</div>
         <div class="chart small"><canvas id="pf-track-dd"></canvas></div>
         <div class="sub" style="margin:10px 0 4px">拖动选择区间：拖窗口中间平移，拖两边改起点 / 终点，空白处按住拖一段重新框选</div>
@@ -903,21 +1021,37 @@
         if (d) d.textContent = lights[activeDetail]?.[3] || '';
       };
     });
+    el.querySelectorAll('#pf-tlayout button').forEach(b => {
+      b.onclick = () => {
+        TRACKV.layout = b.dataset.l;
+        saveTrackOpts();
+        el.querySelectorAll('#pf-tlayout button').forEach(x => x.classList.toggle('on', x === b));
+        drawOverviewTrack(feed);
+      };
+    });
     el.querySelectorAll('#pf-trange button').forEach(b => {
       b.onclick = () => {
         TRACKV.range = b.dataset.t; TRACKV.from = TRACKV.to = null;
+        saveTrackOpts();
         el.querySelectorAll('#pf-trange button').forEach(x => x.classList.toggle('on', x === b));
         drawOverviewTrack(feed);
       };
     });
-    const tsa3 = el.querySelector('#pf-tshow-a3');
-    if (tsa3) tsa3.onchange = e => { TRACKV.a3 = e.target.checked; drawOverviewTrack(feed); };
-    const tsa2 = el.querySelector('#pf-tshow-a2');
-    if (tsa2) tsa2.onchange = e => { TRACKV.a2 = e.target.checked; drawOverviewTrack(feed); };
-    const tsv0 = el.querySelector('#pf-tshow-v0');
-    if (tsv0) tsv0.onchange = e => { TRACKV.v0 = e.target.checked; drawOverviewTrack(feed); };
-    const tsl = el.querySelector('#pf-tshow-live');
-    if (tsl) tsl.onchange = e => { TRACKV.live = e.target.checked; drawOverviewTrack(feed); };
+    const bindTrackCheck = (id, key, cids) => {
+      const cb = el.querySelector('#' + id);
+      if (!cb) return;
+      cb.onchange = e => {
+        TRACKV[key] = e.target.checked;
+        saveTrackOpts();
+        for (const cid of cids) setSeriesHidden(`${cid}::${key}`, !e.target.checked);
+        drawOverviewTrack(feed);
+      };
+    };
+    bindTrackCheck('pf-tshow-tri', 'tri', ['pf-track-plot']);
+    bindTrackCheck('pf-tshow-a3', 'a3', ['pf-track-plot', 'pf-track-legs-plot', 'pf-track-a3']);
+    bindTrackCheck('pf-tshow-a2', 'a2', ['pf-track-plot', 'pf-track-legs-plot', 'pf-track-a2']);
+    bindTrackCheck('pf-tshow-v0', 'v0', ['pf-track-plot', 'pf-track-legs-plot', 'pf-track-v0']);
+    bindTrackCheck('pf-tshow-live', 'live', ['pf-track-plot']);
     bindMarkerToggle(el, getEventMarkers(feed), 'pf-tev');
     drawOverviewTrack(feed);
   }
@@ -1363,7 +1497,10 @@
 
       <div class="card">
         <h2>L2 纸面净值估算（${isTriRef ? '三腿合计 + A3 / A2 / V0 分腿' : '双腿合计 + V0 / A2 分腿'}，${capRef.toFixed(0)}U 本金 · 12-20 起）</h2>
-        <div class="chart"><canvas id="pf-paper-legs-plot"></canvas></div>
+        <div class="sub" style="margin:0 0 4px">组合合计纸面</div>
+        <div class="chart small" style="height:200px"><canvas id="pf-paper-total-plot"></canvas></div>
+        <div class="sub" style="margin:12px 0 4px">分腿纸面（独立纵轴，点图例隐藏状态自动记住）</div>
+        <div class="chart small" style="height:200px"><canvas id="pf-paper-legs-plot"></canvas></div>
         <div class="note">组合历史本金 ${capRef.toFixed(0)} U，实盘启动后衔接实际预算的模拟净值。A2、A3 的 60U 仅指历史模型，续接段使用各笔当时预算。V0 独立纸面固定每笔 30 U、本金 3,500 U，续接段按原预算等比例折算模拟盈亏，未重新模拟盘口深度。</div>
       </div>
 
@@ -1412,6 +1549,7 @@
     }
 
     const { paperRaw, a3Raw, a2Raw, v0Raw } = buildTrackSeries(feed);
+    const pTotalCanvas = el.querySelector('#pf-paper-total-plot');
     const pCanvas = el.querySelector('#pf-paper-legs-plot');
     const pTimes = [
       ...(paperRaw.length ? [paperRaw[0].t, paperRaw.at(-1).t] : []),
@@ -1419,16 +1557,21 @@
       ...(a2Raw.length ? [a2Raw[0].t, a2Raw.at(-1).t] : []),
       ...(v0Raw.length ? [v0Raw[0].t, v0Raw.at(-1).t] : []),
     ];
-    if (pCanvas && pTimes.length) {
+    if (pTimes.length) {
       const pMin = Math.min(...pTimes), pMax = Math.max(pMin + 60000, Math.max(...pTimes));
-      const pds = [];
-      if (paperRaw.length) pds.push({ label: totalLbl, data: paperRaw.map(p => ({ x: p.t, y: p.nav })), borderColor: cssVar('--paper') || '#eb6834', borderWidth: 2.2, pointRadius: 0, pointHoverRadius: 4 });
-      if (a3Raw.length) pds.push({ label: 'A3_M4a_Hold (历史60U)', data: a3Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#f59e0b', borderWidth: 1.7, borderDash: [4, 3], pointRadius: 0, pointHoverRadius: 4 });
-      if (a2Raw.length) pds.push({ label: 'A2_M1_Hold (历史60U)', data: a2Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#8b5cf6', borderWidth: 1.7, borderDash: [3, 3], pointRadius: 0, pointHoverRadius: 4 });
-      if (v0Raw.length) pds.push({ label: 'V0_M4a_Hold (固定30U 估算)', data: v0Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#2a78d6', borderWidth: 1.7, borderDash: [5, 4], pointRadius: 0, pointHoverRadius: 4 });
-      charts.paperLegs = makeTimeChart(pCanvas, pds, pMin, pMax, {
-        tooltipFmt: c => `${c.dataset.label}: ${(+c.parsed.y).toFixed(4)}（${fmtU(((+c.parsed.y) - 1) * capRef, 2)}）`,
-      });
+      const pFmt = c => `${c.dataset.label}: ${(+c.parsed.y).toFixed(4)}（${fmtU(((+c.parsed.y) - 1) * capRef, 2)}）`;
+      if (pTotalCanvas && paperRaw.length) {
+        charts.paperTotal = makeTimeChart(pTotalCanvas, [
+          { _key: 'tri', label: totalLbl, data: paperRaw.map(p => ({ x: p.t, y: p.nav })), borderColor: cssVar('--paper') || '#eb6834', borderWidth: 2.2, pointRadius: 0, pointHoverRadius: 4 },
+        ], pMin, pMax, { showLegend: false, tooltipFmt: pFmt });
+      }
+      if (pCanvas) {
+        const pds = [];
+        if (a3Raw.length) pds.push({ _key: 'a3', label: 'A3_M4a_Hold (历史60U)', data: a3Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#f59e0b', borderWidth: 1.8, pointRadius: 0, pointHoverRadius: 4 });
+        if (a2Raw.length) pds.push({ _key: 'a2', label: 'A2_M1_Hold (历史60U)', data: a2Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#8b5cf6', borderWidth: 1.8, pointRadius: 0, pointHoverRadius: 4 });
+        if (v0Raw.length) pds.push({ _key: 'v0', label: 'V0_M4a_Hold (固定30U 估算)', data: v0Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#2a78d6', borderWidth: 1.8, pointRadius: 0, pointHoverRadius: 4 });
+        charts.paperLegs = makeTimeChart(pCanvas, pds, pMin, pMax, { tooltipFmt: pFmt });
+      }
     }
   }
 
