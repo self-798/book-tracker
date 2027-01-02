@@ -29,9 +29,15 @@
   --nav: #3987e5; --paper: #d95926; --grid: #2a2a28; --dd: #e66767;
   --long: #199e70; --short: #e66767; --accent: #3987e5;
 }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
-.wrap { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 24px 16px 48px; }
+select { font: inherit; color: var(--text); background-color: var(--surface); border: 1px solid var(--border); border-radius: 6px; color-scheme: light dark; }
+select option { background-color: var(--surface); color: var(--text); }
 h1 { font-size: 22px; margin: 0 0 2px; letter-spacing: .01em; }
 h2 { font-size: 16px; margin: 0 0 12px; }
 .sub { color: var(--text-2); font-size: 13px; }
@@ -55,6 +61,7 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .tab-off { display: none !important; }
 .lights { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; }
 .light { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; cursor: pointer; text-align: left; background: transparent; font: inherit; color: var(--text); }
+.light.on { border-color: var(--accent); background: rgba(42, 120, 214, .07); }
 .light .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex: 0 0 10px; }
 .light .k { font-size: 12px; color: var(--text-2); } .light .v { font-size: 14px; font-weight: 500; }
 .dot.g { background: #0ca30c; } .dot.y { background: #fab219; } .dot.r { background: #d03b3b; } .dot.n { background: #898781; }
@@ -64,7 +71,21 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .bar > i.y { background: #fab219; } .bar > i.r { background: #d03b3b; }
 .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px 16px; font-size: 13px; }
 .kv div { display: flex; justify-content: space-between; border-bottom: 1px dashed var(--border); padding: 4px 0; } .kv b { font-weight: 500; }
-.heat td { text-align: center; font-variant-numeric: tabular-nums; }
+.heat { font-size: 12px; border-collapse: separate; border-spacing: 1px; }
+.heat th, .heat td { padding: 5px 3px; text-align: center; border-bottom: 0; border-radius: 3px; font-variant-numeric: tabular-nums; }
+.heat th { font-weight: 500; font-size: 11.5px; }
+.heat th:first-child, .heat td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); text-align: left; padding: 5px 8px 5px 4px; border-radius: 0; box-shadow: 1px 0 0 var(--border); }
+.heat th:last-child, .heat td:last-child { padding-left: 7px; padding-right: 4px; text-align: right; }
+table:not(.heat) tr:hover td { background: rgba(128, 128, 120, .06); }
+.s-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.s-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; font-variant-numeric: tabular-nums; cursor: pointer; user-select: none; }
+.s-chip:hover { border-color: var(--text-2); }
+.s-chip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+.s-chip .sv { color: var(--text-2); font-weight: 500; }
+.s-chip.off { opacity: .45; background: transparent; color: var(--muted); text-decoration: line-through; }
+.pf-subbox { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.pf-legs3 { margin-top: 10px; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.pf-legcard { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg); }
 .viewopts { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; font-size: 13px; color: var(--text-2); margin: 4px 0 12px; }
 .viewopts label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .lnk { background: transparent; border: 0; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; padding: 2px 4px; }
@@ -77,10 +98,10 @@ th, td { padding: 7px 8px; text-align: right; border-bottom: 1px solid var(--bor
 th:first-child, td:first-child { text-align: left; }
 th { color: var(--text-2); font-weight: 500; font-size: 12px; }
 .scroll { overflow-x: auto; }
-.bar { position: relative; height: 10px; background: var(--grid); border-radius: 5px; min-width: 120px; }
-.bar span { position: absolute; top: 0; height: 10px; border-radius: 5px; }
-.bar .mid { position: absolute; left: 50%; top: -3px; width: 1px; height: 16px; background: var(--muted); }
-.pos { color: var(--text); } .neg { color: var(--text); }
+.pbar { position: relative; height: 10px; background: var(--grid); border-radius: 5px; min-width: 120px; }
+.pbar span { position: absolute; top: 0; height: 10px; border-radius: 5px; }
+.pbar .mid { position: absolute; left: 50%; top: -3px; width: 1px; height: 16px; background: var(--muted); }
+.pos { color: var(--long); } .neg { color: var(--short); }
 .tag { font-size: 12px; color: var(--text-2); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; margin-left: 6px; }
 .note { color: var(--text-2); font-size: 13px; margin-top: 10px; }
 .mcell { font-size: 13px; }
@@ -88,13 +109,13 @@ th { color: var(--text-2); font-weight: 500; font-size: 12px; }
 .public-head h1 { font-size:clamp(27px, 5vw, 36px); font-weight:700; }
 .public-head .sub { margin-top:5px; }
 .public-controls { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }
-.public-toggle { display:flex; gap:3px; padding:3px; border:1px solid var(--border); border-radius:9px; background:var(--surface); }
+.public-toggle { display:inline-flex; gap:3px; padding:3px; border:1px solid var(--border); border-radius:9px; background:var(--surface); }
 .public-button, .public-toggle button, #gate-close { font:inherit; font-size:13px; color:var(--text); cursor:pointer; background:transparent; border:0; border-radius:6px; padding:7px 10px; }
 .public-button { border:1px solid var(--border); background:var(--surface); white-space:nowrap; }
 .public-toggle button[aria-pressed="true"] { color:var(--text); background:var(--grid); font-weight:650; }
 .wrap:has(#public-view:not([hidden])) { max-width:1240px; }
 .public-grid { display:grid; grid-template-columns:minmax(0, 1fr); }
-.public-chart-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; column-gap:8px; }
+.public-chart-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; column-gap:8px; row-gap:6px; }
 .public-chart-head h2 { font-size:15px; margin:0; }
 .public-chart-tools { display:flex; align-items:center; gap:8px; }
 .public-chart-tools .public-toggle button { padding:4px 7px; }
@@ -133,7 +154,10 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <h1>策略净值</h1>
         <div class="sub">币安账号 TIDELINE Capital · 实盘与纸面延迟至少 24 小时</div>
       </div>
-      <button type="button" id="public-admin" class="public-button" aria-haspopup="dialog">管理员登录</button>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button type="button" id="public-theme" class="public-button" aria-label="切换主题">主题：自动</button>
+        <button type="button" id="public-admin" class="public-button" aria-haspopup="dialog">管理员登录</button>
+      </div>
     </header>
     <div class="public-controls">
       <div id="public-strategy" class="public-toggle" role="group" aria-label="策略">
@@ -192,7 +216,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         </div>
       </section>
     </div>
-    <div class="note">各曲线起始净值为 1。图表使用 UTC，回撤按当前粒度与历史高点计算。回测使用截至 2026-10-22 的冻结数据。</div>
+    <div class="note">各曲线起始净值为 1。图表使用 UTC，回撤按当前粒度与历史高点计算。KEEL / TIDE 回测截至 2026-10-22，PREDICT 回测截至 2026-12-15。</div>
   </main>
 
   <dialog id="gate" class="card" aria-labelledby="gate-title">
@@ -213,7 +237,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
         <div class="sub" id="meta"></div>
         <div class="status" id="refresh-status" role="status"></div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:nowrap;justify-content:flex-end;flex-shrink:0;margin-left:auto"><label class="tag" style="display:flex;gap:6px;align-items:center;background:transparent;white-space:nowrap">策略<select id="stratsel" style="font:inherit;color:inherit;background:transparent;border:1px solid var(--grid,#ccc);border-radius:6px;padding:2px 6px"><option value="KEEL">KEEL</option><option value="TIDE2">TIDE</option><option value="PF">PREDICT</option></select></label><button id="lock" class="tag" style="cursor:pointer;background:transparent">退出到公开页</button></div>
+      <div style="display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap;justify-content:flex-end;margin-left:auto"><label class="tag" style="display:flex;gap:6px;align-items:center;background:transparent;white-space:nowrap;margin-left:0">策略<select id="stratsel" style="padding:2px 6px"><option value="KEEL">KEEL</option><option value="TIDE2">TIDE</option><option value="PF">PREDICT</option></select></label><button type="button" id="app-theme" class="tag" style="cursor:pointer;background:transparent;margin-left:0">主题：自动</button><button id="lock" class="tag" style="cursor:pointer;background:transparent;margin-left:0">退出到公开页</button></div>
     </div>
 
     <div class="tiles" id="tiles"></div>
@@ -547,7 +571,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
           <div class="seg"><button type="button" id="md-recent" class="on">近 30 天</button></div>
           <div style="display:flex;gap:4px;align-items:center">
             <button type="button" id="md-prev" class="lnk" title="上一月">‹</button>
-            <select id="md-month" aria-label="选择月份" style="padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text)"></select>
+            <select id="md-month" aria-label="选择月份" style="padding:3px 6px"></select>
             <button type="button" id="md-next" class="lnk" title="下一月">›</button>
           </div>
         </div>
@@ -1204,7 +1228,7 @@ function drawNav(r) {
 function barCell(v, maxAbs) {
   const w = Math.min(Math.abs(v) / maxAbs, 1) * 50;
   const color = v >= 0 ? 'var(--long)' : 'var(--short)';
-  return `<div class="bar"><div class="mid"></div><span style="background:${color};${v >= 0 ? 'left:50%' : 'right:50%'};width:${w}%"></span></div>`;
+  return `<div class="pbar"><div class="mid"></div><span style="background:${color};${v >= 0 ? 'left:50%' : 'right:50%'};width:${w}%"></span></div>`;
 }
 // v6 targets -> executed targets with today's KEEL factors (by_leg x TR-1 multiplier x book_mult; CTA 4H and FADE00 x book_mult).
 function KELF_apply(p, C) {
@@ -1447,6 +1471,7 @@ const fmtAge = a => a == null ? '—' : a < 120 ? a + ' 秒前' : a < 7200 ? Mat
 const pp = (x, d = 1) => x == null || !Number.isFinite(+x) ? '—' : (x * 100).toFixed(d) + '%';
 const uu = (v, d = 2) => v == null || !Number.isFinite(+v) ? '—' : (v >= 0 ? '+' : '') + (+v).toFixed(d) + 'U';
 const esc = x => String(x ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let activeKeelLight = null;
 function drawStatus() {
   const S = FEED?.status, R = FEED?.risk, A = siteAlerts();
   $('#status-card').hidden = !S; if (!S) return;
@@ -1491,8 +1516,14 @@ function drawStatus() {
   L.push(['告警', errs.length ? 'r' : warns.length ? 'y' : 'g', errs.length ? `${errs.length} 项错误进行中` : warns.length ? `${warns.length} 项提示进行中` : '无进行中',
     (act.length ? '进行中：' + act.map(a => `${a.msg}${a.reason ? '；' + a.reason : ''}（自 ${bj(a.first).slice(11)}）`).join('；') + '。' : '当前没有进行中的告警。') + (resolved ? ` 最近 24 小时已恢复 ${resolved} 项，见"风险"页。` : '')]);
   $('#status-time').textContent = `更新于 ${bj(FEED?.generated_at_utc)}`;
-  $('#lights').innerHTML = L.map(([k, c, v, d], i) => `<button class="light" data-i="${i}" title="${esc(d)}"><span class="dot ${c}"></span><span><div class="k">${k}</div><div class="v">${esc(v)}</div></span></button>`).join('');
-  document.querySelectorAll('#lights .light').forEach(b => b.onclick = () => { $('#light-detail').textContent = L[+b.dataset.i][0] + '：' + L[+b.dataset.i][3]; });
+  if (activeKeelLight != null && activeKeelLight >= L.length) activeKeelLight = null;
+  $('#lights').innerHTML = L.map(([k, c, v, d], i) => `<button class="light${activeKeelLight === i ? ' on' : ''}" data-i="${i}" title="${esc(d)}"><span class="dot ${c}"></span><span><div class="k">${k}</div><div class="v">${esc(v)}</div></span></button>`).join('');
+  if (activeKeelLight != null) $('#light-detail').textContent = L[activeKeelLight][0] + '：' + L[activeKeelLight][3];
+  document.querySelectorAll('#lights .light').forEach(b => b.onclick = () => {
+    activeKeelLight = +b.dataset.i;
+    document.querySelectorAll('#lights .light').forEach(x => x.classList.toggle('on', x === b));
+    $('#light-detail').textContent = L[activeKeelLight][0] + '：' + L[activeKeelLight][3];
+  });
   const W = FEED?.live_wallet, X = FEED?.exec_cost?.total;
   const tiles = [['今日盈亏', uu(W?.pnl_today), '北京 08:00 起'], ['上线以来', uu(W?.pnl_since_live), W ? fundTxt() : ''],
     ['KEEL 权益', W ? W.equity.toFixed(2) + 'U' : '—', W ? `共用钱包 ${W.wallet_balance.toFixed(2)}U` : ''],
@@ -1706,8 +1737,9 @@ render = function () {
     const sel = document.getElementById('stratsel'); if (sel) sel.value = 'PF';
     $('#title').textContent = 'PREDICT 预测市场 · 跟踪';
     const ps = PF_FEED?.status;
+    const fmtB = v => v == null || !Number.isFinite(+v) ? '—' : (Number.isInteger(+v) ? (+v) : (+v >= 10 ? (+v).toFixed(1) : (+v).toFixed(2)));
     const legStr = ps?.legs?.length > 1
-      ? ps.legs.map(x => `${x.name}(${x.budget_usd}U)`).join(' + ')
+      ? ps.legs.map(x => `${x.name}(${fmtB(x.budget_usd)}U)`).join(' + ')
       : (ps?.strategy || 'M4a_Shrink_BBO_2c_Hold');
     $('#meta').textContent = ps
       ? `${legStr} · 首尔节点 43.108.113.172 · 模式 ${ps.mode || '—'} · 本金 ${PF_FEED.initial_capital_usd ?? 3500}U · 最近更新 ${bj(PF_FEED.generated_at_utc)}（北京）`
@@ -2250,8 +2282,38 @@ function drawMonthly() {
   renderDailyHeatTable($('#mtab'), rows, heatMonths, 0.015);
 }
 
+// ---- theme switcher (auto -> light -> dark)
+const THEME_KEY = 'v6_theme';
+const THEME_LABELS = { auto: '主题：自动', light: '主题：浅色', dark: '主题：深色' };
+function applyTheme(mode) {
+  const m = (mode === 'light' || mode === 'dark') ? mode : 'auto';
+  if (m === 'auto') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = m;
+  for (const id of ['public-theme', 'app-theme']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.textContent = THEME_LABELS[m];
+  }
+  try { localStorage.setItem(THEME_KEY, m); } catch (e) {}
+  return m;
+}
+(function initTheme() {
+  let cur = 'auto';
+  try { cur = localStorage.getItem(THEME_KEY) || 'auto'; } catch (e) {}
+  cur = applyTheme(cur);
+  const next = () => {
+    cur = cur === 'auto' ? 'light' : cur === 'light' ? 'dark' : 'auto';
+    applyTheme(cur);
+    try { window.redrawPublicNav?.(); } catch (e) {}
+    try { if (DATA) render(); } catch (e) {}
+  };
+  for (const id of ['public-theme', 'app-theme']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.addEventListener('click', next);
+  }
+})();
+
 // ---- page cache (Service Worker sw.js, 2026-11-17) and its safeguards
-const PAGE_VERSION = 63;                                   // raise with every page change (see patch_page21.py)
+const PAGE_VERSION = 64;                                   // raise with every page change (see patch_page21.py)
 const SHELL_CACHE = 'shell-v2', SW_NO = new URLSearchParams(location.search).has('nosw');
 const SW_ON = !SW_NO && 'serviceWorker' in navigator && 'caches' in window;   // with ?nosw the page does no cache work at all
 (function swInit() {
@@ -2309,7 +2371,7 @@ async function pageNeed(min) {
   } finally { pageNeedBusy = false; }
 }
 </script>
-<script src="pf-view.js?v=63" defer></script>
-<script src="public-nav.js?v=44" defer></script>
+<script src="pf-view.js?v=64" defer></script>
+<script src="public-nav.js?v=45" defer></script>
 </body>
 </html>

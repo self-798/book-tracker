@@ -67,12 +67,14 @@
   function makeChart(canvas, data, name, drawdown) {
     const color = css(drawdown ? '--dd' : panels[name].color);
     const yType = !drawdown && name === 'backtest' ? backtestScale : 'linear';
+    const isDailyOnly = strategy === 'PREDICT' && name === 'backtest';
     return new Chart(canvas, {
       type: 'line',
       data: { datasets: [{
         label: strategy, data, borderColor: color, borderWidth: drawdown ? 1.7 : 2,
         backgroundColor: drawdown ? 'rgba(202, 71, 77, .13)' : undefined, fill: drawdown ? 'origin' : false,
-        pointRadius: data.length === 1 ? 3 : 0, pointHoverRadius: 4, spanGaps: interval[period] * 1100
+        pointRadius: data.length === 1 ? 3 : 0, pointHoverRadius: 4,
+        spanGaps: (isDailyOnly ? 86400 : interval[period]) * 1100
       }] },
       options: {
         animation: false, maintainAspectRatio: false, parsing: false, normalized: true,
@@ -92,7 +94,7 @@
         plugins: {
           legend: { display: false },
           tooltip: { callbacks: {
-            title: items => period === '4h' ? clock(items[0].parsed.x / 1000) + ' UTC' : day(items[0].parsed.x / 1000) + ' UTC',
+            title: items => (period === '4h' && !isDailyOnly) ? clock(items[0].parsed.x / 1000) + ' UTC' : day(items[0].parsed.x / 1000) + ' UTC',
             label: item => drawdown ? '回撤 ' + percent(item.parsed.y) : '净值 ' + item.parsed.y.toFixed(4)
           } }
         }
@@ -156,11 +158,13 @@
     if (strategy === 'PREDICT') Object.keys(panels).forEach(draw);
   }
 
+  window.redrawPublicNav = () => { if (!view.hidden) Object.keys(panels).forEach(draw); };
   Object.keys(panels).forEach(refresh);
   refreshPF();
   setInterval(() => {
     if (document.visibilityState === 'visible') {
-      Object.keys(panels).forEach(refresh);
+      window.redrawPublicNav = () => { if (!view.hidden) Object.keys(panels).forEach(draw); };
+  Object.keys(panels).forEach(refresh);
       refreshPF();
     }
   }, 5 * 60 * 1000);

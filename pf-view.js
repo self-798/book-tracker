@@ -151,6 +151,11 @@
   let activeDetail = null;
   let lastFeedRef = null;
   let lastTabRef = null;
+  const MARKER_OPEN = {};
+  let deferredRender = null;
+  const fmtBudget = v => v == null || !Number.isFinite(+v) ? '—' : (Number.isInteger(+v) ? (+v) + 'U' : (+v >= 10 ? (+v).toFixed(1) + 'U' : (+v).toFixed(2) + 'U'));
+  const chipHtml = (id, key, color, label, val, on) =>
+    `<button type="button" class="s-chip${on ? '' : ' off'}" data-chip="${esc(key)}" id="${esc(id)}"><i style="background:${color}"></i><span>${esc(label)}</span>${val != null ? `<span class="sv">${esc(val)}</span>` : ''}</button>`;
 
   function saveModelOpts() {
     try { localStorage.setItem('pf_model_opts_v1', JSON.stringify(MODELV)); } catch {}
@@ -278,6 +283,7 @@
 
   function renderMarkerTable(markers, idPrefix) {
     if (!markers.length) return '';
+    const isOpen = !!MARKER_OPEN[idPrefix];
     const rows = [...markers].reverse().map(m => `
       <tr>
         <td style="white-space:nowrap">${bjFull(m.t).slice(5, 16)}</td>
@@ -285,7 +291,7 @@
         <td style="text-align:left;white-space:normal;line-height:1.45">${esc(m.title)}${m.flowText ? `<span style="color:var(--text-2)"> · ${esc(m.flowText)}</span>` : ''}</td>
       </tr>`).join('');
     return `
-      <div id="${idPrefix}-panel" hidden style="margin:6px 0 10px">
+      <div id="${idPrefix}-panel" ${isOpen ? '' : 'hidden'} style="margin:6px 0 10px">
         <div class="scroll"><table>
           <tr><th>时间（北京）</th><th>类型</th><th>详情</th></tr>
           ${rows}
@@ -297,9 +303,11 @@
     const btn = root.querySelector(`#${idPrefix}-toggle`);
     const panel = root.querySelector(`#${idPrefix}-panel`);
     if (!btn || !panel) return;
+    btn.textContent = MARKER_OPEN[idPrefix] ? '收起节点 ▴' : `展开节点（${markers.length}）▾`;
     btn.onclick = () => {
       const opening = panel.hidden;
       panel.hidden = !opening;
+      MARKER_OPEN[idPrefix] = opening;
       btn.textContent = opening ? '收起节点 ▴' : `展开节点（${markers.length}）▾`;
     };
   }
@@ -489,6 +497,7 @@
           },
           y: {
             max: opts.yMax,
+            afterFit: scale => { scale.width = Math.max(58, scale.width); },
             ticks: { color: tx, maxTicksLimit: opts.yTicks || 6, callback: opts.yTick || (v => (+v).toFixed(4)) },
             grid: { color: grid },
           },
@@ -730,6 +739,7 @@
 
     charts.track = makeTimeChart(canvas, mainDs, xMin, xMax, {
       iterAt: markerTimes,
+      showLegend: false,
       tooltipFmt: trackTooltip,
       afterLabel: trackAfterLabel,
     });
@@ -741,14 +751,17 @@
 
     if (layout === 'split') {
       const lc = document.getElementById('pf-track-legs-plot');
+      const lEmpty = document.getElementById('pf-track-legs-empty');
       const lds = [];
       if (TRACKV.a3 && a3Win.length) lds.push(mkA3Ds());
       if (TRACKV.a2 && a2Win.length) lds.push(mkA2Ds());
       if (TRACKV.v0 && v0Win.length) lds.push(mkV0Ds());
+      if (lc?.parentElement) lc.parentElement.hidden = !lds.length;
+      if (lEmpty) lEmpty.hidden = !!lds.length;
       if (lc && lds.length) {
         charts.trackLegs = makeTimeChart(lc, lds, xMin, xMax, {
           iterAt: markerTimes,
-          showLegend: true,
+          showLegend: false,
           tooltipFmt: trackTooltip,
         });
       }
@@ -758,10 +771,13 @@
         ['trackA2', 'pf-track-a2', TRACKV.a2 && a2Win.length ? [mkA2Ds()] : []],
         ['trackV0', 'pf-track-v0', TRACKV.v0 && v0Win.length ? [mkV0Ds()] : []],
       ];
+      let anyShown = false;
       for (const [ck, cid, ds3] of map3) {
         const el3 = document.getElementById(cid);
-        if (el3?.parentElement?.parentElement) el3.parentElement.parentElement.hidden = !ds3.length;
+        const card3 = el3?.closest('.pf-legcard');
+        if (card3) card3.hidden = !ds3.length;
         if (el3 && ds3.length) {
+          anyShown = true;
           charts[ck] = makeTimeChart(el3, ds3, xMin, xMax, {
             iterAt: markerTimes,
             showLegend: false,
@@ -769,7 +785,17 @@
           });
         }
       }
+      const l3Empty = document.getElementById('pf-track-legs3-empty');
+      if (l3Empty) l3Empty.hidden = anyShown;
     }
+
+    const syncChipStates = () => {
+      document.querySelectorAll('#pf-main-chips .s-chip, #pf-legs-chips .s-chip, #pf-legs3-chips .s-chip').forEach(btn => {
+        const k = btn.dataset.chip;
+        if (k && k in TRACKV) btn.classList.toggle('off', !TRACKV[k]);
+      });
+    };
+    syncChipStates();
 
     let pk = -Infinity;
     const ddData = paperRaw.filter(p => p.t >= xMin && p.t <= xMax).map(p => {
@@ -798,8 +824,9 @@
     if (meta && paperRaw.length) {
       const nRounds = feed.curve_stats?.n_rounds ?? Math.max(0, liveOnPaper.filter(p => p.outcome !== 'FLOW').length - 1);
       meta.textContent = `区间：${bjFull(xMin)} → ${bjFull(xMax)}（北京时间）· 合计 ${paperRaw.at(-1).nav.toFixed(4)}` +
-        (v0Raw.length ? ` · V0 ${v0Raw.at(-1).nav.toFixed(4)}` : '') +
+        (a3Raw.length ? ` · A3 ${a3Raw.at(-1).nav.toFixed(4)}` : '') +
         (a2Raw.length ? ` · A2 ${a2Raw.at(-1).nav.toFixed(4)}` : '') +
+        (v0Raw.length ? ` · V0 ${v0Raw.at(-1).nav.toFixed(4)}` : '') +
         (liveOnPaper.length ? ` · 实盘 ${nRounds} 场（独立单位净值 ${liveOnPaper.at(-1).nav.toFixed(4)}）` : '');
     }
   }
@@ -847,8 +874,23 @@
 
     const legsCfg = st.legs || [];
     const legSummaryTxt = legsCfg.length > 1
-      ? legsCfg.map(x => `${x.name} ${x.budget_usd}U`).join(' + ')
-      : `${st.strategy || '—'} · 单笔 ${cfg.budget_usd ?? 20}U`;
+      ? legsCfg.map(x => `${x.name} ${fmtBudget(x.budget_usd)}`).join(' + ')
+      : `${st.strategy || '—'} · 单笔 ${fmtBudget(cfg.budget_usd ?? 20)}`;
+    const { paperRaw: ovPaper, a3Raw: ovA3, a2Raw: ovA2, v0Raw: ovV0, liveOnPaper: ovLive } = buildTrackSeries(feed);
+    const valOrNull = arr => arr.length ? arr.at(-1).nav.toFixed(4) : null;
+    const mainLegChips = TRACKV.layout === 'single'
+      ? chipHtml('pf-mc-a3', 'a3', '#f59e0b', 'A3 · M4a', valOrNull(ovA3), TRACKV.a3) +
+        chipHtml('pf-mc-a2', 'a2', '#8b5cf6', 'A2 · M1', valOrNull(ovA2), TRACKV.a2) +
+        chipHtml('pf-mc-v0', 'v0', '#2a78d6', 'V0 · 30U', valOrNull(ovV0), TRACKV.v0)
+      : '';
+    const legChipsHtml =
+      chipHtml('pf-lc-a3', 'a3', '#f59e0b', 'A3 · M4a', valOrNull(ovA3), TRACKV.a3) +
+      chipHtml('pf-lc-a2', 'a2', '#8b5cf6', 'A2 · M1', valOrNull(ovA2), TRACKV.a2) +
+      chipHtml('pf-lc-v0', 'v0', '#2a78d6', 'V0 · 30U', valOrNull(ovV0), TRACKV.v0);
+    const leg3ChipsHtml =
+      chipHtml('pf-l3c-a3', 'a3', '#f59e0b', 'A3 · M4a', valOrNull(ovA3), TRACKV.a3) +
+      chipHtml('pf-l3c-a2', 'a2', '#8b5cf6', 'A2 · M1', valOrNull(ovA2), TRACKV.a2) +
+      chipHtml('pf-l3c-v0', 'v0', '#2a78d6', 'V0 · 30U', valOrNull(ovV0), TRACKV.v0);
     const tickBars = st.tick_bars || 0;
     const tickAge = st.last_tick_age_ms;
 
@@ -904,7 +946,7 @@
       ${errMsg ? `<div class="note" style="color:var(--dd)">${esc(errMsg)}</div>` : ''}
       <div class="card">
         <div class="row"><h2 style="margin:0">系统状态（首尔预测市场节点）</h2><span class="sub">心跳 ${bjTime(st.t)}（北京）</span></div>
-        <div class="lights" id="pf-lights">${lights.map(([k, c, v], i) => `<button type="button" class="light" data-i="${i}"><span class="dot ${c}"></span><div><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div></button>`).join('')}</div>
+        <div class="lights" id="pf-lights">${lights.map(([k, c, v], i) => `<button type="button" class="light${activeDetail === i ? ' on' : ''}" data-i="${i}"><span class="dot ${c}"></span><div><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div></button>`).join('')}</div>
         <div class="note" id="pf-book-info"></div>
         <div class="note" id="pf-light-detail">${esc(activeDetail != null && lights[activeDetail] ? lights[activeDetail][3] : '点任意一项查看详情。')}</div>
       </div>
@@ -936,25 +978,36 @@
             </div>
           </div>
         </div>
-        <div class="legend" style="margin-bottom:6px">
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-tri" ${TRACKV.tri ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--paper)"></i>${esc(feed.model_ref?.paper_label || '三腿合计纸面')}</label>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a3" ${TRACKV.a3 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#f59e0b"></i>A3_M4a_Hold (历史60U)</label>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-a2" ${TRACKV.a2 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#8b5cf6"></i>A2_M1_Hold (历史60U)</label>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-v0" ${TRACKV.v0 ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:#2a78d6"></i>V0_M4a_Hold (固定30U 估算)</label>
-          <label style="cursor:pointer"><input type="checkbox" id="pf-tshow-live" ${TRACKV.live ? 'checked' : ''} style="margin:0 4px 0 0;vertical-align:-2px"><i style="background:var(--long)"></i>实盘（从第一单起，15m 场次结算衔接）</label>
-          ${getEventMarkers(feed).length ? `<button type="button" id="pf-tev-toggle" class="lnk" style="margin-left:auto">展开节点（${getEventMarkers(feed).length}）▾</button>` : ''}
+        <div class="row" style="margin-bottom:6px;gap:8px;align-items:center">
+          <div class="s-chips" id="pf-main-chips">
+            ${chipHtml('pf-mc-tri', 'tri', 'var(--paper)', feed.model_ref?.paper_label || '三腿合计纸面', valOrNull(ovPaper), TRACKV.tri)}
+            ${mainLegChips}
+            ${chipHtml('pf-mc-live', 'live', 'var(--long)', '实盘（15m 结算）', valOrNull(ovLive), TRACKV.live)}
+          </div>
+          ${getEventMarkers(feed).length ? `<button type="button" id="pf-tev-toggle" class="lnk" style="margin-left:auto;white-space:nowrap">展开节点（${getEventMarkers(feed).length}）▾</button>` : ''}
         </div>
         ${renderMarkerTable(getEventMarkers(feed), 'pf-tev')}
         <div class="sub" id="pf-track-meta" style="margin-bottom:6px"></div>
         <div class="chart"><canvas id="pf-track-plot"></canvas></div>
-        <div id="pf-track-legs-wrap" ${TRACKV.layout === 'split' ? '' : 'hidden'} style="margin-top:12px">
-          <div class="sub" style="margin:0 0 4px">分腿纸面（独立纵轴，点图例可隐藏并自动记住）</div>
-          <div class="chart small" style="height:190px"><canvas id="pf-track-legs-plot"></canvas></div>
+        <div id="pf-track-legs-wrap" class="pf-subbox" ${TRACKV.layout === 'split' ? '' : 'hidden'}>
+          <div class="row" style="margin-bottom:8px;gap:8px;align-items:center">
+            <div><span style="font-size:13.5px;font-weight:600">分腿纸面净值</span><span class="sub" style="margin-left:8px">独立纵轴 · 点右侧标签可隐藏并自动记住</span></div>
+            <div class="s-chips" id="pf-legs-chips">${legChipsHtml}</div>
+          </div>
+          <div class="chart small" style="height:205px"><canvas id="pf-track-legs-plot"></canvas></div>
+          <div id="pf-track-legs-empty" class="note" hidden>已隐藏全部分腿，点击上方 A3 / A2 / V0 标签可恢复显示。</div>
         </div>
-        <div id="pf-track-legs3-wrap" ${TRACKV.layout === 'legs3' ? '' : 'hidden'} style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
-          <div><div class="sub" style="margin:0 0 4px">A3_M4a_Hold 纸面</div><div class="chart small" style="height:165px"><canvas id="pf-track-a3"></canvas></div></div>
-          <div><div class="sub" style="margin:0 0 4px">A2_M1_Hold 纸面</div><div class="chart small" style="height:165px"><canvas id="pf-track-a2"></canvas></div></div>
-          <div><div class="sub" style="margin:0 0 4px">V0_M4a_Hold 纸面 (固定30U)</div><div class="chart small" style="height:165px"><canvas id="pf-track-v0"></canvas></div></div>
+        <div id="pf-track-legs3-wrap" class="pf-subbox" ${TRACKV.layout === 'legs3' ? '' : 'hidden'}>
+          <div class="row" style="margin-bottom:8px;gap:8px;align-items:center">
+            <div><span style="font-size:13.5px;font-weight:600">分腿纸面净值</span><span class="sub" style="margin-left:8px">每腿独立单图 · 点右侧标签可隐藏并自动记住</span></div>
+            <div class="s-chips" id="pf-legs3-chips">${leg3ChipsHtml}</div>
+          </div>
+          <div class="pf-legs3">
+            <div class="pf-legcard"><div class="row" style="margin:0 0 6px"><span style="font-size:13px;font-weight:600;color:#f59e0b">A3 · M4a 纸面</span><span class="sub">${valOrNull(ovA3) ?? '—'}</span></div><div class="chart small" style="height:165px"><canvas id="pf-track-a3"></canvas></div></div>
+            <div class="pf-legcard"><div class="row" style="margin:0 0 6px"><span style="font-size:13px;font-weight:600;color:#8b5cf6">A2 · M1 纸面</span><span class="sub">${valOrNull(ovA2) ?? '—'}</span></div><div class="chart small" style="height:165px"><canvas id="pf-track-a2"></canvas></div></div>
+            <div class="pf-legcard"><div class="row" style="margin:0 0 6px"><span style="font-size:13px;font-weight:600;color:#2a78d6">V0 · 30U 估算</span><span class="sub">${valOrNull(ovV0) ?? '—'}</span></div><div class="chart small" style="height:165px"><canvas id="pf-track-v0"></canvas></div></div>
+          </div>
+          <div id="pf-track-legs3-empty" class="note" hidden>已隐藏全部分腿，点击上方 A3 / A2 / V0 标签可恢复显示。</div>
         </div>
         <div class="sub" style="margin:10px 0 4px">纸面回撤</div>
         <div class="chart small"><canvas id="pf-track-dd"></canvas></div>
@@ -973,8 +1026,8 @@
           <div><span>5m 盘口 (Up)</span><b id="pf-quote5">${esc(q5.text)}</b></div>
           <div><span>最新决策时间</span><b>${lastDec.t ? bjTime(lastDec.t) : '—'} (m=${lastDec.m ?? '—'} · lag ${lastDec.lag_ms ?? '—'}ms)</b></div>
           ${a3Dec ? `<div><span>A3_M4a_Hold（M1/M4a）</span><b>${a3Dec.m1_up != null ? (+a3Dec.m1_up).toFixed(3) : '—'} / ${a3Dec.m4a_up != null ? (+a3Dec.m4a_up).toFixed(3) : '—'} · edge ${a3Dec.edge != null ? fmtC(a3Dec.edge * 100, 2) : '—'}${a3Dec.triggered ? ' (触发)' : ''}</b></div>` : ''}
-          <div><span>V0_M4a_Hold（M1/M4a）</span><b>${v0Dec.m1_up != null ? (+v0Dec.m1_up).toFixed(3) : '—'} / ${v0Dec.m4a_up != null ? (+v0Dec.m4a_up).toFixed(3) : '—'} · edge ${v0Dec.edge != null ? fmtC(v0Dec.edge * 100, 2) : '—'}${v0Dec.triggered ? ' (触发)' : ''}</b></div>
-          ${a2Dec ? `<div><span>A2_M1_Hold（M1/base/传导）</span><b>${a2Dec.m1_up != null ? (+a2Dec.m1_up).toFixed(3) : '—'} / ${a2Dec.base_h != null ? (+a2Dec.base_h).toFixed(3) : '—'} · ${a2Dec.req_trans_ok === true ? '传导✓' : a2Dec.req_trans_ok === false ? '传导✗' : esc(reasonLabels[a2Dec.skip] || '—')} · edge ${a2Dec.edge != null ? fmtC(a2Dec.edge * 100, 2) : '—'}${a2Dec.triggered ? ' (触发)' : ''}</b></div>` : `<div><span>edge vs 2¢ 门槛</span><b>${lastDec.edge != null ? fmtC(lastDec.edge * 100, 2) : '—'} · ${lastDec.triggered ? '已触发下单' : esc(skipLabel(lastDec) || reasonLabels[lastDec.skip || lastDec.reason] || lastDec.skip || lastDec.reason || (lastDec.edge != null && lastDec.edge < 0.02 ? 'edge 不足 2¢' : '未触发'))}</b></div>`}
+          ${a2Dec ? `<div><span>A2_M1_Hold（M1/base/传导）</span><b>${a2Dec.m1_up != null ? (+a2Dec.m1_up).toFixed(3) : '—'} / ${a2Dec.base_h != null ? (+a2Dec.base_h).toFixed(3) : '—'} · ${a2Dec.req_trans_ok === true ? '传导✓' : a2Dec.req_trans_ok === false ? '传导✗' : esc(reasonLabels[a2Dec.skip] || '—')} · edge ${a2Dec.edge != null ? fmtC(a2Dec.edge * 100, 2) : '—'}${a2Dec.triggered ? ' (触发)' : ''}</b></div>` : ''}
+          <div><span>${a2Dec || a3Dec ? 'V0_M4a_Hold（M1/M4a）' : '最新决策'}</span><b>${v0Dec.m1_up == null && v0Dec.skip ? esc(skipLabel(v0Dec) || reasonLabels[v0Dec.skip] || v0Dec.skip) : `${v0Dec.m1_up != null ? (+v0Dec.m1_up).toFixed(3) : '—'} / ${v0Dec.m4a_up != null ? (+v0Dec.m4a_up).toFixed(3) : '—'} · edge ${v0Dec.edge != null ? fmtC(v0Dec.edge * 100, 2) : '—'}${v0Dec.triggered ? ' (触发)' : ''}`}</b></div>
         </div>
       </div>
 
@@ -1028,6 +1081,7 @@
     el.querySelectorAll('#pf-lights button').forEach(btn => {
       btn.onclick = () => {
         activeDetail = +btn.dataset.i;
+        el.querySelectorAll('#pf-lights button').forEach(x => x.classList.toggle('on', x === btn));
         const d = el.querySelector('#pf-light-detail');
         if (d) d.textContent = lights[activeDetail]?.[3] || '';
       };
@@ -1036,8 +1090,8 @@
       b.onclick = () => {
         TRACKV.layout = b.dataset.l;
         saveTrackOpts();
-        el.querySelectorAll('#pf-tlayout button').forEach(x => x.classList.toggle('on', x === b));
-        drawOverviewTrack(feed);
+        destroyCharts();
+        renderOverview(el, feed, errMsg);
       };
     });
     el.querySelectorAll('#pf-trange button').forEach(b => {
@@ -1048,21 +1102,24 @@
         drawOverviewTrack(feed);
       };
     });
-    const bindTrackCheck = (id, key, cids) => {
-      const cb = el.querySelector('#' + id);
-      if (!cb) return;
-      cb.onchange = e => {
-        TRACKV[key] = e.target.checked;
+    const chipCanvasMap = {
+      tri: ['pf-track-plot'],
+      a3: ['pf-track-plot', 'pf-track-legs-plot', 'pf-track-a3'],
+      a2: ['pf-track-plot', 'pf-track-legs-plot', 'pf-track-a2'],
+      v0: ['pf-track-plot', 'pf-track-legs-plot', 'pf-track-v0'],
+      live: ['pf-track-plot'],
+    };
+    el.querySelectorAll('#pf-main-chips .s-chip, #pf-legs-chips .s-chip, #pf-legs3-chips .s-chip').forEach(btn => {
+      btn.onclick = () => {
+        const key = btn.dataset.chip;
+        if (!(key in TRACKV)) return;
+        const nextVis = !TRACKV[key];
+        TRACKV[key] = nextVis;
         saveTrackOpts();
-        for (const cid of cids) setSeriesHidden(`${cid}::${key}`, !e.target.checked);
+        for (const cid of chipCanvasMap[key] || []) setSeriesHidden(`${cid}::${key}`, !nextVis);
         drawOverviewTrack(feed);
       };
-    };
-    bindTrackCheck('pf-tshow-tri', 'tri', ['pf-track-plot']);
-    bindTrackCheck('pf-tshow-a3', 'a3', ['pf-track-plot', 'pf-track-legs-plot', 'pf-track-a3']);
-    bindTrackCheck('pf-tshow-a2', 'a2', ['pf-track-plot', 'pf-track-legs-plot', 'pf-track-a2']);
-    bindTrackCheck('pf-tshow-v0', 'v0', ['pf-track-plot', 'pf-track-legs-plot', 'pf-track-v0']);
-    bindTrackCheck('pf-tshow-live', 'live', ['pf-track-plot']);
+    });
     bindMarkerToggle(el, getEventMarkers(feed), 'pf-tev');
     drawOverviewTrack(feed);
   }
@@ -1459,18 +1516,43 @@
     return out;
   }
 
+  function compoundOrFixedTotal(rows) {
+    let sumFixed = 0, prodUnit = 1;
+    for (const r of rows) {
+      const ret = +r.ret || 0;
+      if (r.fixed) sumFixed += ret;
+      else prodUnit *= (1 + ret);
+    }
+    return (1 + sumFixed) * prodUnit - 1;
+  }
+
   function calcDailyMetrics(rows) {
     if (!rows?.length) return null;
     const rets = rows.map(r => +r.ret || 0);
     const n = rets.length;
-    const total = rets.reduce((e, r) => e * (1 + r), 1) - 1;
+    const total = compoundOrFixedTotal(rows);
     const mean = rets.reduce((a, b) => a + b, 0) / n;
     const ann = mean * 365;
     let std = 0;
     if (n > 1) std = Math.sqrt(rets.reduce((s, r) => s + (r - mean) ** 2, 0) / (n - 1));
     const sharpe = std > 1e-12 ? (mean / std) * Math.sqrt(365) : null;
-    let eq = 1, pk = 1, mdd = 0;
-    for (const r of rets) { eq *= 1 + r; pk = Math.max(pk, eq); if (pk > 0) mdd = Math.min(mdd, eq / pk - 1); }
+    let eq = 1, pk = 1, mdd = 0, cumFixed = 0, prodUnit = 1;
+    const allFixed = rows.every(r => r.fixed);
+    for (const r of rows) {
+      const ret = +r.ret || 0;
+      if (allFixed) {
+        cumFixed += ret;
+        eq = 1 + cumFixed;
+      } else if (r.fixed) {
+        cumFixed += ret;
+        eq = (1 + cumFixed) * prodUnit;
+      } else {
+        prodUnit *= (1 + ret);
+        eq = (1 + cumFixed) * prodUnit;
+      }
+      pk = Math.max(pk, eq);
+      if (pk > 0) mdd = Math.min(mdd, eq / pk - 1);
+    }
     const wins = rets.filter(r => r > 0).length;
     const losses = rets.filter(r => r < 0).length;
     return {
@@ -1499,7 +1581,7 @@
     const lastBtDay = bd.length ? (bd[bd.length - 1][2] || dayLabel(bd[bd.length - 1][0])) : '2026-12-15';
     const btEndNav = bd.length ? +bd[bd.length - 1][1] : 1.0;
 
-    // Backtest daily rows (fixed-notional ret for reference, nav for curve)
+    // Backtest daily rows (fixed-notional additive return = pnl_u / capRef)
     const btRows = bd.slice(1).map(r => ({
       day: r[2] || new Date(+r[0] * 1000).toISOString().slice(0, 10),
       nav: +r[1],
@@ -1507,6 +1589,7 @@
       pnl_u: r[5] != null ? +r[5] : (+r[3]) * capRef,
       seg: r[4] || 'FWD',
       intraday: false,
+      fixed: true,
     }));
 
     // Paper daily rows (live-updated from paper_continuous)
@@ -1615,22 +1698,22 @@
     const body = monthsToShow.map(ym => {
       const dm = mapByYm.get(ym) || new Map();
       const dim = daysInMonth(ym);
-      let mProd = 1, mCnt = 0, mPnl = 0;
+      const monthItems = [];
+      let mPnl = 0;
       const cells = Array.from({ length: maxDay }, (_, i) => {
         const d = i + 1;
         if (d > dim) return '<td style="color:var(--muted);opacity:.35"></td>';
         const item = dm.get(d);
         if (!item) return '<td style="color:var(--muted)">—</td>';
-        mProd *= (1 + item.ret);
+        monthItems.push(item);
         mPnl += (+item.pnl_u || 0);
-        mCnt++;
         const a = Math.min(1, Math.abs(item.ret) / scale);
         const col = item.ret >= 0 ? longCol : shortCol;
         const alphaHex = Math.round((0.12 + a * 0.48) * 255).toString(16).padStart(2, '0');
         const tip = `${item.day}${item.intraday ? ' (盘中)' : ''} · ${(item.ret >= 0 ? '+' : '') + (item.ret * 100).toFixed(2)}% · ${fmtU(item.pnl_u, 1)} · ${item.seg}`;
         return `<td title="${esc(tip)}" style="background:${col}${alphaHex};white-space:nowrap;font-variant-numeric:tabular-nums">${(item.ret * 100).toFixed(1)}${item.intraday ? '*' : ''}</td>`;
       }).join('');
-      const totPct = mCnt ? (mProd - 1) * 100 : null;
+      const totPct = monthItems.length ? compoundOrFixedTotal(monthItems) * 100 : null;
       const totCell = totPct == null ? '<td>—</td>' : `<td title="当月累计 ${fmtU(mPnl, 1)}"><b>${totPct >= 0 ? '+' : ''}${totPct.toFixed(1)}%</b></td>`;
       return `<tr><td style="white-space:nowrap"><b>${esc(ym)}</b></td>${cells}${totCell}</tr>`;
     }).join('');
@@ -1756,11 +1839,11 @@
       { _key: 'intra', label: '今日盘中纸面', data: paperIntra, borderColor: cssVar('--paper') || '#eb6834', borderDash: [5, 4], borderWidth: 2.2, pointRadius: 3, pointHoverRadius: 5, spanGaps: false },
     ];
     const legCols = [
-      ['A3_M4a_Hold', 'a3', '#f59e0b', [4, 3]],
-      ['A2_M1_Hold', 'a2', cssVar('--long') || '#1baf7a', [3, 3]],
-      ['V0_M4a_Hold', 'v0', '#8b5cf6', [5, 4]],
+      ['A3_M4a_Hold', 'a3', 'A3 分腿', '#f59e0b', [4, 3]],
+      ['A2_M1_Hold', 'a2', 'A2 分腿', cssVar('--long') || '#1baf7a', [3, 3]],
+      ['V0_M4a_Hold', 'v0', 'V0 分腿', '#8b5cf6', [5, 4]],
     ];
-    for (const [lk, key, col, dash] of legCols) {
+    for (const [lk, key, shortLbl, col, dash] of legCols) {
       const ld = state.legsDaily[lk];
       if (!ld?.dayMap?.size) continue;
       const rawVals = rows.map(r => ld.dayMap.get(r.day) ?? null);
@@ -1768,7 +1851,7 @@
       const lBase = (MODELV.range === 'paper') ? (rawVals.find(v => v != null) || 1.0) : 1.0;
       ds.push({
         _key: key,
-        label: bLegs[lk]?.label || lk,
+        label: shortLbl,
         data: rawVals.map(v => v == null ? null : v / lBase),
         borderColor: col,
         borderWidth: 1.5,
@@ -1875,7 +1958,7 @@
             <div class="seg"><button type="button" id="pf-mdrecent" class="${MODELV.dailyMonth === 'recent30' ? 'on' : ''}">近 30 天</button></div>
             <div style="display:flex;gap:4px;align-items:center">
               <button type="button" id="pf-mdprev" class="lnk" title="上一月">‹</button>
-              <select id="pf-mdmonth" aria-label="选择月份" style="padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text)"></select>
+              <select id="pf-mdmonth" aria-label="选择月份" style="padding:3px 6px"></select>
               <button type="button" id="pf-mdnext" class="lnk" title="下一月">›</button>
             </div>
           </div>
@@ -1897,11 +1980,20 @@
       </div>` : ''}
 
       <div class="card">
-        <h2>L2 纸面净值估算（${isTriRef ? '三腿合计 + A3 / A2 / V0 分腿' : '双腿合计 + V0 / A2 分腿'}，${capRef.toFixed(0)}U 本金 · 12-20 起）</h2>
-        <div class="sub" style="margin:0 0 4px">组合合计纸面</div>
+        <div class="row" style="gap:8px;align-items:center">
+          <h2 style="margin:0">L2 纸面净值估算</h2>
+          <span class="sub">${isTriRef ? '三腿合计 + A3 / A2 / V0 分腿' : '双腿合计 + V0 / A2 分腿'} · ${capRef.toFixed(0)}U 本金 · 12-20 起</span>
+        </div>
+        <div class="sub" style="margin:6px 0 6px">组合合计纸面</div>
         <div class="chart small" style="height:200px"><canvas id="pf-paper-total-plot"></canvas></div>
-        <div class="sub" style="margin:12px 0 4px">分腿纸面（独立纵轴，点图例隐藏状态自动记住）</div>
-        <div class="chart small" style="height:200px"><canvas id="pf-paper-legs-plot"></canvas></div>
+        <div class="pf-subbox">
+          <div class="row" style="margin-bottom:8px;gap:8px;align-items:center">
+            <div><span style="font-size:13.5px;font-weight:600">分腿纸面净值</span><span class="sub" style="margin-left:8px">独立纵轴 · 点右侧标签可隐藏并自动记住</span></div>
+            <div class="s-chips" id="pf-model-legs-chips"></div>
+          </div>
+          <div class="chart small" style="height:205px"><canvas id="pf-paper-legs-plot"></canvas></div>
+          <div id="pf-paper-legs-empty" class="note" hidden>已隐藏全部分腿，点击上方 A3 / A2 / V0 标签可恢复显示。</div>
+        </div>
         <div class="note">组合历史本金 ${capRef.toFixed(0)} U，实盘启动后衔接实际预算的模拟净值。A2、A3 的 60U 仅指历史模型，续接段使用各笔当时预算。V0 独立纸面固定每笔 30 U、本金 3,500 U，续接段按原预算等比例折算模拟盈亏，未重新模拟盘口深度。</div>
       </div>
 
@@ -1987,11 +2079,45 @@
         ], pMin, pMax, { showLegend: false, tooltipFmt: pFmt });
       }
       if (pCanvas) {
-        const pds = [];
-        if (a3Raw.length) pds.push({ _key: 'a3', label: 'A3_M4a_Hold (历史60U)', data: a3Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#f59e0b', borderWidth: 1.8, pointRadius: 0, pointHoverRadius: 4 });
-        if (a2Raw.length) pds.push({ _key: 'a2', label: 'A2_M1_Hold (历史60U)', data: a2Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#8b5cf6', borderWidth: 1.8, pointRadius: 0, pointHoverRadius: 4 });
-        if (v0Raw.length) pds.push({ _key: 'v0', label: 'V0_M4a_Hold (固定30U 估算)', data: v0Raw.map(p => ({ x: p.t, y: p.nav })), borderColor: '#2a78d6', borderWidth: 1.8, pointRadius: 0, pointHoverRadius: 4 });
-        charts.paperLegs = makeTimeChart(pCanvas, pds, pMin, pMax, { tooltipFmt: pFmt });
+        const legMeta = [
+          { key: 'a3', lbl: 'A3 · M4a', full: 'A3_M4a_Hold (历史60U)', color: '#f59e0b', raw: a3Raw },
+          { key: 'a2', lbl: 'A2 · M1', full: 'A2_M1_Hold (历史60U)', color: '#8b5cf6', raw: a2Raw },
+          { key: 'v0', lbl: 'V0 · 30U', full: 'V0_M4a_Hold (固定30U 估算)', color: '#2a78d6', raw: v0Raw },
+        ].filter(x => x.raw.length);
+        const chipsBox = el.querySelector('#pf-model-legs-chips');
+        const emptyBox = el.querySelector('#pf-paper-legs-empty');
+        const drawModelLegs = () => {
+          charts.paperLegs && charts.paperLegs.destroy();
+          const visDs = legMeta
+            .filter(x => !isSeriesHidden(`pf-paper-legs-plot::${x.key}`))
+            .map(x => ({
+              _key: x.key,
+              label: x.full,
+              data: x.raw.map(p => ({ x: p.t, y: p.nav })),
+              borderColor: x.color,
+              borderWidth: 1.8,
+              pointRadius: 0,
+              pointHoverRadius: 4,
+            }));
+          if (chipsBox) {
+            chipsBox.innerHTML = legMeta
+              .map(x => chipHtml(`pf-mlc-${x.key}`, x.key, x.color, x.lbl, x.raw.at(-1).nav.toFixed(4), !isSeriesHidden(`pf-paper-legs-plot::${x.key}`)))
+              .join('');
+            chipsBox.querySelectorAll('.s-chip').forEach(btn => {
+              btn.onclick = () => {
+                const k = `pf-paper-legs-plot::${btn.dataset.chip}`;
+                setSeriesHidden(k, !isSeriesHidden(k));
+                drawModelLegs();
+              };
+            });
+          }
+          if (pCanvas.parentElement) pCanvas.parentElement.hidden = !visDs.length;
+          if (emptyBox) emptyBox.hidden = !!visDs.length;
+          if (visDs.length) {
+            charts.paperLegs = makeTimeChart(pCanvas, visDs, pMin, pMax, { showLegend: false, tooltipFmt: pFmt });
+          }
+        };
+        drawModelLegs();
       }
     }
   }
@@ -2076,8 +2202,8 @@
           <div><span>当前总权益</span><b>${equity.toFixed(2)}U</b></div>
           <div><span>可用 USDT</span><b>${freeUsdt.toFixed(2)}U</b></div>
           <div><span>在途持仓估值</span><b>${posVal.toFixed(2)}U（${lockPct.toFixed(1)}%）</b></div>
-          <div><span>单笔下单 / 硬顶</span><b>${cfg.budget_usd ?? 20}U / ${cfg.max_order_usd ?? 25}U</b></div>
-          <div><span>活跃策略腿</span><b>${(st.legs || []).length > 1 ? st.legs.map(x => `${x.name}(${x.budget_usd}U)`).join(' + ') : (st.strategy || '—')}</b></div>
+          <div><span>复利与切片上限</span><b>${(cfg.sizing_mode || cfg.ioc_cap_usd != null || cfg.twap_cap_usd != null) ? `${esc(cfg.sizing_mode || 'BAND10PREDICT')}（IOC≤${cfg.ioc_cap_usd ?? 100}U · TWAP≤${cfg.twap_cap_usd ?? 500}U）` : `${fmtBudget(cfg.budget_usd ?? 20)} / ${fmtBudget(cfg.max_order_usd ?? 25)}`}</b></div>
+          <div><span>活跃策略腿</span><b>${(st.legs || []).length > 1 ? st.legs.map(x => `${x.name}(${fmtBudget(x.budget_usd)})`).join(' + ') : (st.strategy || '—')}</b></div>
           <div><span>多腿执行护栏</span><b>${(st.legs || []).length > 1 ? '串行下单 · 反向腿冲突拦截' : '单腿顺序执行'}</b></div>
           <div><span>每 15m 场次上限</span><b>${cfg.max_per_15m == null ? '不限' : cfg.max_per_15m + ' 笔'}</b></div>
           <div><span>最小 edge / 概率门槛</span><b>${((cfg.min_edge ?? 0.02) * 100).toFixed(1)}¢ / ${((cfg.prob_min ?? 0.5) * 100).toFixed(0)}%</b></div>
@@ -2120,6 +2246,21 @@
     render(tab, feed, errMsg) {
       const el = document.getElementById('pf-app');
       if (!el) return;
+      const ae = document.activeElement;
+      if (tab === lastTabRef && ae && el.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT')) {
+        deferredRender = { tab, feed, errMsg };
+        if (!ae._pfBlurBound) {
+          ae._pfBlurBound = true;
+          ae.addEventListener('blur', () => {
+            ae._pfBlurBound = false;
+            const d = deferredRender;
+            deferredRender = null;
+            if (d) window.PFView.render(d.tab, d.feed, d.errMsg);
+          }, { once: true });
+        }
+        return;
+      }
+      const prevScrolls = tab === lastTabRef ? [...el.querySelectorAll('.scroll')].map(s => [s.scrollTop, s.scrollLeft]) : [];
       lastFeedRef = feed;
       lastTabRef = tab;
       destroyCharts();
@@ -2132,6 +2273,13 @@
       else if (tab === 'exec') renderExec(el, feed);
       else if (tab === 'risk') renderRisk(el, feed);
       else renderOverview(el, feed, errMsg);
+      if (prevScrolls.length) {
+        const curScrolls = el.querySelectorAll('.scroll');
+        for (let i = 0; i < Math.min(prevScrolls.length, curScrolls.length); i++) {
+          curScrolls[i].scrollTop = prevScrolls[i][0];
+          curScrolls[i].scrollLeft = prevScrolls[i][1];
+        }
+      }
     },
     accountSummary(feed) {
       if (!feed?.status) return null;
